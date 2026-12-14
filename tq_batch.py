@@ -1,0 +1,936 @@
+#!/usr/bin/env python3
+"""tq_batch.py -- run randomly chosen SUMO test questions on every Sigma-rs prover
+until a time budget is spent; meant to run overnight.
+
+  ./tq_batch.py --budget 8h [options]
+
+Provers: Sigma-rs's own backends (embedded Vampire, E, SUPr, and Vampire on PATH
+as "subprocess"), plus cvc5, iProver and Leo-III, which Sigma-rs does not drive: they
+are given the TPTP problem Sigma-rs would send (`sumo translate --test`: the same
+SInE selection, assertions and negated conjecture) and run directly.  cvc5 runs
+the strategy schedule of its CASC package (do_THM_NAR, or do_THM_ARI for TFF
+with arithmetic) with every assertion named, so its unsat core shows whether the
+conjecture was used; iProver's proof shows it by the negated_conjecture role.
+Leo-III runs with E as its first-order back end and its own axiom selection off;
+a proof that E closed lists every clause it was given, so only a proof Leo-III
+found itself is checked for use of the conjecture.
+
+Each round picks a source from sources.conf (by weight), then a TQ in it that
+has not been run yet this session (when every TQ of a source has run, that
+source starts over in a new random order).  The TQ runs on every available
+prover at once, each with its own copy of the knowledge base.  Before each TQ
+the elapsed time is checked: a TQ is started only if its worst case (its time
+limit plus a kill margin) still fits in the budget.
+
+Every TQ is run against a knowledge base of exactly the files its (file F)
+lines name (resolved against its project, then the SUMO directory), or the
+source's default_kb when it names none.  Knowledge bases are built once and
+cached in cache/, keyed by their files and the files' modification times.
+
+Results go to runs/STAMP/ (and runs/latest):
+  results.jsonl   one line per TQ and prover, written as it finishes
+  results.csv     the same, as a table
+  logs/           each run's full output
+  report.md       the comparison table, written at the end
+  contradiction.md
+                  written, and the batch halted, when a prover proves a TQ
+                  with a proof that does not use the negated conjecture: the
+                  axioms are inconsistent.  It holds the TQ, the knowledge base,
+                  the command to reproduce it and the whole proof, with the
+                  source line of every axiom.
+
+Exit status: 0 when the budget ran out or every TQ ran, 2 on a contradiction,
+1 on an error.
+"""
+import argparse, csv, datetime, glob, hashlib, json, os, random, re, shlex, shutil
+import signal, subprocess, sys, tempfile, threading, time
+import xml.etree.ElementTree as ET
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOME = os.path.expanduser("~")
+SHORT = {"Theorem": "Thm", "Unsatisfiable": "Unsat", "ContradictoryAxioms": "CONTRA",
+         "TQContradiction": "TQ-CONTRA",
+         "CounterSatisfiable": "CSat", "Satisfiable": "Sat", "Timeout": "T/O",
+         "GaveUp": "GaveUp", "Hang": "Hang", "Error": "Error"}
+PROVER_NAMES = {"embedded": "Vampire (embedded)", "subprocess": "Vampire (subprocess)",
+                "e": "E", "native": "SUPr", "cvc5": "cvc5", "iprover": "iProver",
+                "leo3": "Leo-III"}
+# Provers Sigma-rs does not drive itself: they get the TPTP problem Sigma-rs
+# would send (`sumo translate --test`, same SInE selection) and run directly.
+EXTERNAL = ("cvc5", "iprover", "leo3")
+PROVED = ("Theorem", "Unsatisfiable")
+
+
+# ------------------------------------------------------------------ helpers
+
+def log(msg):
+    print(f"[{datetime.datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def parse_duration(text):
+    """'8h', '90m', '2h30m', '45s' or plain seconds -> seconds."""
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return float(text)
+    parts = re.findall(r"(\d+(?:\.\d+)?)([hms])", text)
+    if not parts or "".join(a + b for a, b in parts) != text:
+        raise argparse.ArgumentTypeError(f"bad duration {text!r} (use e.g. 8h, 90m, 2h30m)")
+    return sum(float(n) * {"h": 3600, "m": 60, "s": 1}[u] for n, u in parts)
+
+
+def fmt_dur(s):
+    s = int(s)
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
+
+
+def expand(p):
+    return os.path.abspath(os.path.expanduser(p))
+
+
+# ------------------------------------------------------------------ sources
+
+class Source:
+    def __init__(self, name, directory, opts):
+        self.name, self.dir, self.opts = name, expand(directory), opts
+        self.exclude = set(filter(None, opts.get("exclude", "").split(",")))
+        self.weight = float(opts.get("weight", 1))
+        self.tqs, self.queue = [], []
+
+    def scan(self):
+        out = []
+        for d, subdirs, files in os.walk(self.dir):
+            subdirs[:] = sorted(s for s in subdirs if s not in self.exclude and not s.startswith("."))
+            out += [os.path.join(d, f) for f in files if f.endswith(".kif.tq")]
+        self.tqs = sorted(out)
+        return self.tqs
+
+    def next_tq(self, rng):
+        if not self.queue:
+            self.queue = self.tqs[:]
+            rng.shuffle(self.queue)
+        return self.queue.pop()
+
+
+def read_sources(path):
+    sources, discovers = [], []
+    for n, line in enumerate(open(path), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        words = shlex.split(line)
+        opts = dict(w.split("=", 1) for w in words if "=" in w)
+        args = [w for w in words if "=" not in w]
+        if args[0] == "discover" and len(args) == 2:
+            discovers.append((args[1], opts))
+        elif len(args) == 2:
+            sources.append(Source(args[0], args[1], opts))
+        else:
+            sys.exit(f"{path}:{n}: expected 'NAME DIRECTORY [key=value ...]' or 'discover PARENT ...'")
+    listed = {s.dir for s in sources}
+    for parent, opts in discovers:
+        skip = set(filter(None, opts.get("exclude", "").split(",")))
+        sub = {k: v for k, v in opts.items() if k != "exclude"}
+        for d in sorted(glob.glob(os.path.join(expand(parent), "*"))):
+            name = os.path.basename(d)
+            if not os.path.isdir(d) or name in skip or name.startswith("."):
+                continue
+            if any(d == l or l.startswith(d + os.sep) or d.startswith(l + os.sep) for l in listed):
+                continue
+            if Source(name, d, sub).scan():
+                sources.append(Source(name, d, sub))
+                listed.add(d)
+    return sources
+
+
+# ------------------------------------------------------------------ test questions
+
+META = re.compile(r"^\((file|include|time|answer|minLang|note)\s+([^)]*)\)", re.M)
+
+
+def tq_meta(path):
+    text = open(path, encoding="utf-8", errors="replace").read()
+    meta = {"files": [], "time": None, "answer": None, "lang": None}
+    for key, val in META.findall(text):
+        val = val.strip().strip('"')
+        if key in ("file", "include"):
+            meta["files"].append(val)
+        elif key == "time":
+            try:
+                meta["time"] = float(val)
+            except ValueError:
+                pass
+        elif key == "answer":
+            meta["answer"] = val.split()[0].lower()
+        elif key == "minLang":
+            meta["lang"] = val
+    return meta
+
+
+TQ_META_HEADS = {"note", "time", "file", "include", "answer", "category", "minLang", "query",
+                 "status", "documentation"}
+
+
+def norm_kif(text):
+    """Comparable form of a KIF formula: variables, '-' versus '_' (Sigma-rs
+    renames Entity2-1 to Entity2_1) and spacing are made uniform."""
+    text = re.sub(r"\?[A-Za-z0-9_-]+", "?V", text)
+    return re.sub(r"\s+", " ", text.replace("-", "_")).replace("( ", "(").replace(" )", ")").strip()
+
+
+def tq_assertions(path):
+    """The normalized top-level assertions of a TQ (no meta-predicates, no query)."""
+    text = re.sub(r";[^\n]*", "", open(path, encoding="utf-8", errors="replace").read())
+    out, depth, start = set(), 0, None
+    for i, c in enumerate(text):
+        if c == "(":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                form = text[start:i + 1]
+                head = re.match(r"\(\s*([^\s()]+)", form)
+                if head and head.group(1) not in TQ_META_HEADS:
+                    out.add(norm_kif(form))
+    return out
+
+
+def sigma_proof_axioms(text):
+    """The formulas of the [axiom] steps of a Sigma-rs proof (SUO-KIF form)."""
+    body = text[text.find("Proof (SUO-KIF)"):] if "Proof (SUO-KIF)" in text else ""
+    steps = re.split(r"\n\s*\d+\. \[", body)
+    out = []
+    for st in steps[1:]:
+        tag, _, rest = st.partition("]")
+        if tag == "axiom":
+            out.append(rest.split("\n        ->")[0].strip())
+    return out
+
+
+def config_kb_files(config_path, kbdir):
+    """The SUMO KB constituents of config.xml, each taken from KBDIR when a file of
+    that name is there (the working copy), else from the path config.xml gives."""
+    root = ET.parse(config_path).getroot()
+    out = []
+    for kb in root.iter("kb"):
+        if kb.get("name") != "SUMO":
+            continue
+        for c in kb.iter("constituent"):
+            p = c.get("filename")
+            local = os.path.join(kbdir, os.path.basename(p))
+            out.append(local if os.path.exists(local) else p)
+    return [p for p in out if os.path.exists(p)]
+
+
+def resolve_files(tq, names, source, kbpath):
+    """Absolute paths for a TQ's (file F) names, or (None, missing-name).  A name
+    is looked up in the source's root, then in the TQ's directory and its
+    ancestors up to ~/workspace, then in each directory of kbpath."""
+    root = expand(source.opts["root"]) if "root" in source.opts else None
+    stop = os.path.join(HOME, "workspace")
+    out = []
+    for name in names:
+        if os.path.isabs(expand(name)) and os.path.exists(expand(name)):
+            out.append(expand(name)); continue
+        cands = []
+        if root:
+            cands.append(os.path.join(root, name))
+        d = os.path.dirname(tq)
+        while True:
+            cands.append(os.path.join(d, name))
+            if d in (stop, "/") or os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        cands += [os.path.join(k, name) for k in kbpath]
+        hit = next((c for c in cands if os.path.isfile(c)), None)
+        if hit is None:
+            return None, name
+        out.append(hit)
+    return out, None
+
+
+class KBCache:
+    def __init__(self, sumo, cachedir):
+        self.sumo, self.dir, self.lock = sumo, cachedir, threading.Lock()
+        os.makedirs(cachedir, exist_ok=True)
+
+    def get(self, files):
+        key = hashlib.sha1("\n".join(f"{f}\t{os.path.getmtime(f)}" for f in files).encode()).hexdigest()[:16]
+        db = os.path.join(self.dir, key + ".lmdb")
+        with self.lock:
+            if os.path.exists(os.path.join(db, "data.mdb")):
+                return db, None
+            shutil.rmtree(db, ignore_errors=True)
+            args = [self.sumo, "-q", "--db", db, "load"]
+            for f in files:
+                args += ["-f", f]
+            t = time.time()
+            r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if r.returncode != 0 or not os.path.exists(os.path.join(db, "data.mdb")):
+                shutil.rmtree(db, ignore_errors=True)
+                return None, (r.stdout + r.stderr)[-3000:]
+            with open(db + ".files", "w") as fh:
+                fh.write("\n".join(files) + "\n")
+            log(f"  built knowledge base {key} ({len(files)} files, {time.time() - t:.0f}s)")
+            return db, None
+
+
+# ------------------------------------------------------------------ provers
+
+def find_eprover(arg):
+    cands = [arg] if arg else []
+    try:
+        root = ET.parse(os.path.join(HOME, ".sigmakee", "KBs", "config.xml")).getroot()
+        for p in root.iter("preference"):
+            if p.get("name") == "eproverExec":
+                cands.append(p.get("value"))
+    except (OSError, ET.ParseError):
+        pass
+    cands += [os.path.join(HOME, "Programs", "E", "PROVER", "eprover"), shutil.which("eprover") or ""]
+    return next((c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+
+
+def find_iprover(arg):
+    cands = [arg] if arg else []
+    cands += [shutil.which("iproveropt") or "", os.path.join(HOME, "workspace", "iprover", "iproveropt")]
+    return next((c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+
+
+def find_leo3(arg):
+    """Leo-III's jar: --leo3, else the newest leo3*.jar in ~/Programs/LEO-III-STC
+    or ~/workspace/Leo-III.  Needs java on PATH."""
+    if not shutil.which("java"):
+        return None
+    cands = [arg] if arg else []
+    def version(path):
+        return [int(x) for x in re.findall(r"\d+", os.path.basename(path))]
+    for d in ("Programs/LEO-III-STC", "workspace/Leo-III"):
+        cands += sorted(glob.glob(os.path.join(HOME, d, "leo3*.jar")), key=version, reverse=True)
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def find_cvc5(arg):
+    """The directory of cvc5's CASC package: cvc5, cvc5-tptp-to-smt2, do_THM_NAR."""
+    cands = [arg] if arg else []
+    cands += sorted(glob.glob(os.path.join(HOME, "Programs", "CVC5", "cvc5---*")), reverse=True)
+    for c in cands:
+        if c and all(os.path.isfile(os.path.join(c, f)) for f in ("cvc5", "cvc5-tptp-to-smt2", "do_THM_NAR")):
+            return c
+    return None
+
+
+def available_provers(sumo, eprover, wanted, cvc5_dir=None, iprover=None, leo3=None):
+    out = []
+    for b in wanted:
+        if b == "cvc5" and not cvc5_dir:
+            log("  cvc5's CASC package not found (--cvc5-dir): skipping cvc5")
+        elif b == "iprover" and not iprover:
+            log("  iproveropt not found (--iprover): skipping iProver")
+        elif b == "leo3" and not leo3:
+            log("  Leo-III's jar or java not found (--leo3): skipping Leo-III")
+        elif b == "e" and not eprover:
+            log("  E not found (--eprover): skipping the e backend")
+        elif b == "subprocess" and not shutil.which("vampire"):
+            log("  vampire not on PATH: skipping the subprocess backend")
+        elif b == "embedded":
+            r = subprocess.run([sumo, "test", "--help"], capture_output=True, text=True)
+            if "embedded" in r.stdout:
+                out.append(b)
+            else:
+                log("  this sumo build has no embedded Vampire: skipping it")
+        else:
+            out.append(b)
+    return out
+
+
+def classify(text, rc, killed):
+    m = re.search(r"SZS status (\w+)", text)
+    st = m.group(1) if m else ("Hang" if killed else "Error")
+    if killed and not m:
+        st = "Hang"
+    has_proof = "Proof" in text
+    uses_conj = "negated_conjecture" in text
+    if st in PROVED and has_proof and not uses_conj:
+        st = "ContradictoryAxioms"
+    return st, has_proof
+
+
+def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath):
+    tmp = tempfile.mkdtemp(prefix="tqb-")
+    try:
+        shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
+        cmd = [sumo, "-q", "--ugly", "--db", tmp, "test", "--backend", backend,
+               "--lang", lang, "--timeout", str(int(timeout))]
+        if backend == "e":
+            cmd += ["--eprover", eprover]
+        cmd.append(tq)
+        env = dict(os.environ, SIGMA_PINNED_OWNERSHIP_DISABLE="1")
+        t = time.time()
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
+        killed = False
+        try:
+            out, _ = p.communicate(timeout=timeout + 30)
+        except subprocess.TimeoutExpired:
+            killed = True
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+        secs = time.time() - t
+        with open(logpath, "w") as fh:
+            fh.write(f"# {shlex.join(cmd).replace(tmp, '<copy of ' + db_master + '>')}\n{out}")
+        st, has_proof = classify(out, p.returncode, killed)
+        tq_used = []
+        if st == "ContradictoryAxioms":
+            own = tq_assertions(tq)
+            tq_used = [a for a in sigma_proof_axioms(out) if norm_kif(a) in own]
+            if tq_used:
+                st = "TQContradiction"
+        return {"status": st, "seconds": round(secs, 1), "proof": has_proof, "tq_used": tq_used,
+                "cmd": shlex.join(cmd).replace(tmp, db_master), "log": logpath}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ external provers
+
+FORMULA = re.compile(r"^(fof|tff|cnf|thf)\((\w+)\s*,\s*(\w+)\s*,")
+ARITH = re.compile(r"\$(sum|difference|product|quotient|less|lesseq|greater|greatereq|int|rat|real|uminus|to_int|to_real)\b")
+
+
+def export_tptp(sumo, db_master, tq, lang, path):
+    """Write the TPTP problem Sigma-rs would give a prover for tq, with each
+    formula's KIF as a comment.  Returns (ok, message)."""
+    tmp = tempfile.mkdtemp(prefix="tqb-")
+    try:
+        shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
+        cmd = [sumo, "-q", "--db", tmp, "translate", "--test", tq, "--lang", lang, "--show-kif"]
+        env = dict(os.environ, SIGMA_PINNED_OWNERSHIP_DISABLE="1")
+        with open(path, "w") as fh:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.PIPE,
+                               text=True, env=env, timeout=600)
+        ok = r.returncode == 0 and any(FORMULA.match(l) for l in open(path))
+        return ok, shlex.join(cmd).replace(tmp, db_master) + ("" if ok else "\n" + r.stderr[-2000:])
+    except subprocess.TimeoutExpired:
+        return False, "sumo translate --test took over 600 s"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def tptp_formulas(path):
+    """[(name, role, kif)] in file order; kif is the % comment before the formula."""
+    out, kif = [], None
+    for line in open(path, errors="replace"):
+        if line.startswith("% ("):
+            kif = line[2:].strip()
+            continue
+        m = FORMULA.match(line)
+        if m:
+            out.append((m.group(2), m.group(3), kif))
+            kif = None
+    return out
+
+
+def _term_end(text, i):
+    """The end of the TPTP term starting at text[i] (a name or variable with
+    optional balanced arguments), or -1."""
+    m = re.compile(r"[A-Za-z0-9_$']+").match(text, i)
+    if not m:
+        return -1
+    j = m.end()
+    if j < len(text) and text[j] == "(":
+        depth = 0
+        while j < len(text):
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+            if depth == 0:
+                return j
+        return -1
+    return j
+
+
+def parenthesize_negated_equalities(text):
+    """`~X = Y` -> `~ (X = Y)`.  Both are valid TPTP, but Leo-III's TFF parser
+    rejects the first."""
+    out, i = [], 0
+    while True:
+        k = text.find("~", i)
+        if k < 0:
+            out.append(text[i:])
+            return "".join(out)
+        lhs = k + 1
+        while lhs < len(text) and text[lhs] == " ":
+            lhs += 1
+        a = _term_end(text, lhs)
+        m = re.compile(r"\s*=\s*").match(text, a) if a > 0 else None
+        b = _term_end(text, m.end()) if m and not text.startswith("=>", a + len(m.group(0)) - 1) else -1
+        if b < 0 or text[a:m.end()].strip() != "=":
+            out.append(text[i:k + 1])
+            i = k + 1
+            continue
+        out.append(text[i:k] + "~ (" + text[lhs:b] + ")")
+        i = b
+
+
+def run_external(backend, tptp, timeout, logpath, tools, tq=None):
+    t0 = time.time()
+    formulas = tptp_formulas(tptp)
+    conj = [f[0] for f in formulas if f[1] == "conjecture"]
+    if backend == "leo3":
+        leo_tptp = tptp[:-2] + ".leo.p"
+        with open(leo_tptp, "w") as fh:
+            fh.write(parenthesize_negated_equalities(open(tptp, errors="replace").read()))
+        cmd = ["java", "-Xss128m", "-Xmx4g", "-jar", tools["leo3"], leo_tptp, "-t", str(int(timeout)),
+               "-p", "--noaxiomselection"]
+        if tools.get("eprover"):
+            cmd += ["-a", "e=" + tools["eprover"]]
+        killed = False
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        try:
+            out, _ = p.communicate(timeout=timeout + 30)
+        except subprocess.TimeoutExpired:
+            killed = True
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+        m = re.search(r"SZS status (\w+)", out)
+        st = m.group(1) if m else ("Hang" if killed else "Error")
+        if st == "Forced":
+            st = "Hang"
+        proof = out[out.find("SZS output start"):out.find("SZS output end")] if "SZS output start" in out else ""
+        # When E closes the proof, Leo-III's last step cites every clause it
+        # handed over, so neither the axioms used nor the use of the
+        # conjecture can be read from it.
+        if "inference(e," in proof:
+            proof = ""
+        by_name = {f[0]: f for f in formulas}
+        used = [by_name[n] for n in dict.fromkeys(re.findall(r",\s*(\w+)\)\)\.\s*$", proof, re.M))
+                if n in by_name and by_name[n][1] != "conjecture"]
+        if st in PROVED and proof and used and conj and "negated_conjecture" not in proof:
+            st = "ContradictoryAxioms"
+        cmds = shlex.join(cmd)
+        os.remove(leo_tptp)
+    elif backend == "iprover":
+        cmd = [tools["iprover"], "--time_out_real", str(int(timeout)), "--proof_out", "true", tptp]
+        killed = False
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        try:
+            out, _ = p.communicate(timeout=timeout + 30)
+        except subprocess.TimeoutExpired:
+            killed = True
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+        m = re.search(r"SZS status (\w+)", out)
+        st = m.group(1) if m else ("Hang" if killed else "Error")
+        if st == "Time_out_real" or (not m and "Time_out" in out):
+            st = "Timeout"
+        proof = out[out.find("SZS output start"):out.find("SZS output end")] if "SZS output start" in out else ""
+        used = []
+        for n in sorted({int(x) for x in re.findall(r"(?:fof|tff|cnf)\(f(\d+),\s*axiom,", proof)}):
+            if 1 <= n <= len(formulas):
+                used.append(formulas[n - 1])
+        # A proof with no axioms at all is of a conjecture true on its face
+        # (e.g. a query Sigma-rs already reduced to 36 = 36), not a contradiction.
+        if st in PROVED and used and conj and "negated_conjecture" not in proof:
+            st = "ContradictoryAxioms"
+        cmds = shlex.join(cmd)
+    else:
+        d = tools["cvc5"]
+        smt2 = tptp[:-2] + ".smt2"
+        conv = [os.path.join(d, "cvc5-tptp-to-smt2"), "-o", "raw-benchmark", "--parse-only",
+                "--lang=tptp", "--output-lang=smt2", tptp]
+        r = subprocess.run(conv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        lines = r.stdout.rstrip("\n").split("\n")
+        asserts = [i for i, l in enumerate(lines) if l.startswith("(assert ")]
+        stated = [f for f in formulas if f[1] != "type"]
+        names = [re.sub(r"\W", "_", f[0]) for f in stated]
+        if len(asserts) == len(stated):
+            for i, name in zip(asserts, names):
+                lines[i] = f"(assert (! {lines[i][len('(assert '):-1]} :named {name}))"
+        elif asserts and conj:
+            # Cannot pair assertions with formulas: name only the conjecture,
+            # which the converter writes last.
+            lines[asserts[-1]] = f"(assert (! {lines[asserts[-1]][len('(assert '):-1]} :named conjecture))"
+            names = ["conjecture"]
+        with open(smt2, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        script = "do_THM_ARI" if ARITH.search(open(tptp, errors="replace").read()) else "do_THM_NAR"
+        sched = re.findall(r'^\s*"([0-9.]+) ([^"]*)"', open(os.path.join(d, script)).read(), re.M)
+        out, st, used, cmds = "", None, [], shlex.join(conv) + " > " + smt2
+        for pct, opts in sched:
+            left = timeout - (time.time() - t0)
+            if left < 1:
+                break
+            ms = int(max(1.0, min(left, timeout * float(pct))) * 1000)
+            cmd = [os.path.join(d, "cvc5"), "--lang=smt2", "--no-type-checking", "--no-interactive", "-q",
+                   "--produce-unsat-cores", "--dump-unsat-cores", f"--tlimit={ms}"] + opts.split() + [smt2]
+            try:
+                rr = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=ms / 1000 + 30)
+            except subprocess.TimeoutExpired:
+                out += f"--- {opts}: killed\n"
+                continue
+            first = rr.stdout.strip().split("\n")[0] if rr.stdout.strip() else ""
+            out += f"--- {opts} ({ms} ms): {first or rr.stderr.strip()[:200]}\n"
+            if first == "unsat":
+                core = re.findall(r"[A-Za-z_]\w*", rr.stdout.split("\n", 1)[1] if "\n" in rr.stdout else "")
+                out += "unsat core: " + " ".join(core) + "\n"
+                st = "Theorem" if conj else "Unsatisfiable"
+                conj_name = "conjecture" if names == ["conjecture"] else re.sub(r"\W", "_", conj[0]) if conj else None
+                if conj_name and conj_name not in core:
+                    st = "ContradictoryAxioms"
+                if len(names) == len(stated):
+                    by = dict(zip(names, stated))
+                    used = [by[c] for c in core if c in by and by[c][1] != "conjecture"]
+                cmds += "\n" + shlex.join(cmd)
+                break
+            if first == "sat":
+                st = "CounterSatisfiable" if conj else "Satisfiable"
+                cmds += "\n" + shlex.join(cmd)
+                break
+        if st is None:
+            st = "Timeout" if time.time() - t0 >= timeout - 1 else "GaveUp"
+        proof = out if st in PROVED + ("ContradictoryAxioms",) else ""
+        os.remove(smt2)
+    secs = time.time() - t0
+    tq_used = []
+    if st == "ContradictoryAxioms" and tq:
+        own = tq_assertions(tq)
+        tq_used = [f[2] for f in used if f[2] and norm_kif(f[2]) in own]
+        if tq_used:
+            st = "TQContradiction"
+    with open(logpath, "w") as fh:
+        fh.write(f"# {cmds}\n{out}")
+        if used:
+            fh.write("\n# Axioms used (KIF):\n" + "\n".join(f"#   {f[2] or f[0]}" for f in used) + "\n")
+    return {"status": st, "seconds": round(secs, 1), "proof": bool(proof) and st != "Timeout",
+            "cmd": cmds, "log": logpath, "used": [f[2] or f[0] for f in used], "tq_used": tq_used}
+
+
+# ------------------------------------------------------------------ reports
+
+def verdict(r, answer):
+    """Did this run agree with the TQ's expected answer?"""
+    st = r["status"]
+    if st == "ContradictoryAxioms":
+        return "contradiction"
+    if st == "TQContradiction":
+        return "tq-contradiction"
+    if answer == "no":
+        return "wrong" if st in PROVED else "ok"
+    return "ok" if st in PROVED else "fail"
+
+
+def cell(r):
+    if r is None:
+        return "-"
+    s = SHORT.get(r["status"], r["status"])
+    if r["status"] in PROVED:
+        s += ("" if r["proof"] else "*") + f" {r['seconds']:.1f}s"
+    if r.get("verdict") == "wrong":
+        s += " WRONG"
+    return s
+
+
+def write_report(run_dir, rows, provers, meta):
+    by = {}
+    for r in rows:
+        by.setdefault((r["source"], r["tq"]), {"answer": r["answer"]})[r["backend"]] = r
+    lines = [f"# TQ batch report {meta['stamp']}", "",
+             f"Started {meta['start']}, finished {meta['end']}; budget {fmt_dur(meta['budget'])}, "
+             f"used {fmt_dur(meta['used'])}.  {len(by)} TQs, provers: "
+             + ", ".join(PROVER_NAMES.get(b, b) for b in provers) + ".", "",
+             f"Stopped because: {meta['reason']}.", "", "## Summary", "",
+             "| prover | runs | agree with expected answer | proved | proved, unverified | "
+             "not proved | wrong verdict | KB contradictions | TQ contradictions |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for b in provers:
+        rs = [r for r in rows if r["backend"] == b]
+        n = lambda f: sum(1 for r in rs if f(r))
+        lines.append(f"| {PROVER_NAMES.get(b, b)} | {len(rs)} | {n(lambda r: r['verdict'] == 'ok')} | "
+                     f"{n(lambda r: r['status'] in PROVED)} | "
+                     f"{n(lambda r: r['status'] in PROVED and not r['proof'])} | "
+                     f"{n(lambda r: r['status'] not in PROVED + ('ContradictoryAxioms', 'TQContradiction'))} | "
+                     f"{n(lambda r: r['verdict'] == 'wrong')} | "
+                     f"{n(lambda r: r['status'] == 'ContradictoryAxioms')} | "
+                     f"{n(lambda r: r['status'] == 'TQContradiction')} |")
+    lines += ["", "### By source", "", "| source | TQs | " +
+              " | ".join(PROVER_NAMES.get(b, b) + " agrees" for b in provers) + " |",
+              "|---|---:|" + "---:|" * len(provers)]
+    for src in sorted({s for s, _ in by}):
+        tqs = [v for (s, _), v in by.items() if s == src]
+        lines.append(f"| {src} | {len(tqs)} | " + " | ".join(
+            str(sum(1 for v in tqs if v.get(b, {}).get("verdict") == "ok")) for b in provers) + " |")
+    tqc = [r for r in rows if r["status"] == "TQContradiction"]
+    if tqc:
+        lines += ["", "## TQs whose own assertions contradict the knowledge base", "",
+                  "A prover found the TQ's assertions inconsistent with the KB without using the "
+                  "conjecture.  This does not halt the run: it is intended in tests of "
+                  "inconsistency detection (e.g. TQG2), but otherwise means the test, or the KB "
+                  "axioms it meets, need a look.  The TQ assertions each proof used:", ""]
+        for r in tqc:
+            lines.append(f"- `{r['source']}/{os.path.basename(r['tq']).replace('.kif.tq', '')}` "
+                         f"({PROVER_NAMES.get(r['backend'], r['backend'])}): "
+                         + "; ".join(f"`{a}`" for a in r.get("tq_used", [])[:6]))
+    lines += ["", "## Every TQ", "",
+              "Thm = Theorem (proof uses the conjecture); Thm* = Theorem with no proof printed "
+              "(SUPr prints none), not checked; cvc5's conjecture use is checked with its unsat core, "
+              "iProver's with its proof; CONTRA = proof without the conjecture from KB axioms "
+              "alone (the KB is inconsistent; halts the run); TQ-CONTRA = proof without the "
+              "conjecture that uses the TQ's own assertions; CSat = CounterSatisfiable; T/O = Timeout; Hang = killed "
+              "after ignoring its time limit; WRONG = proved a TQ whose expected answer is no.", "",
+              "| source | TQ | expected | " + " | ".join(PROVER_NAMES.get(b, b) for b in provers) + " |",
+              "|---|---|---|" + "---|" * len(provers)]
+    for (src, tq), v in sorted(by.items()):
+        name = os.path.basename(tq).replace(".kif.tq", "")
+        lines.append(f"| {src} | {name} | {v['answer'] or 'yes'} | " +
+                     " | ".join(cell(v.get(b)) for b in provers) + " |")
+    lines.append("")
+    with open(os.path.join(run_dir, "report.md"), "w") as fh:
+        fh.write("\n".join(lines))
+    with open(os.path.join(run_dir, "results.csv"), "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["source", "tq", "backend", "status", "seconds", "proof", "expected", "verdict"])
+        for r in rows:
+            w.writerow([r["source"], r["tq"], r["backend"], r["status"], r["seconds"],
+                        r["proof"], r["answer"] or "yes", r["verdict"]])
+
+
+def write_contradiction(run_dir, r, files):
+    text = open(r["log"], errors="replace").read()
+    proof = text[text.find("Proof"):] if "Proof" in text else text
+    cited = sorted(set(re.findall(r"-> (\S+\.kif):(\d+)", proof)), key=lambda x: (x[0], int(x[1])))
+    by_file = {}
+    for f, n in cited:
+        by_file.setdefault(f, []).append(n)
+    tq_text = open(r["tq"], errors="replace").read()
+    out = ["# Contradiction found by tq_batch.py", "",
+           f"Prover **{PROVER_NAMES.get(r['backend'], r['backend'])}** proved the test question "
+           f"`{r['tq']}` (source `{r['source']}`) with a proof that does **not** use the negated "
+           "conjecture: the axioms given to the prover are inconsistent on their own.  The batch "
+           "was halted.", "",
+           "Task: find which axioms (SUMO files, or the project's own .kif files) are inconsistent "
+           "with each other, decide which one is wrong, and propose a fix (a corrected axiom, or a "
+           "corrected test).  The proof below lists every axiom it uses with its source file and "
+           "line.", "",
+           "## Reproduce", "", "```bash", r["cmd"], "```", "",
+           "The database was built from these files, in this order:", "", "```"] + files + ["```", "",
+           "## Axioms the proof cites", ""]
+    for f in sorted(by_file):
+        out.append(f"- `{f}`: lines {', '.join(by_file[f])}")
+    if not by_file:
+        out.append("None with a source line: the proof's axioms are the test question's own "
+                   "assertions or axioms Sigma-rs derives itself (e.g. from subrelation).")
+    else:
+        out.append("")
+        out.append("Proof axioms with no source line are axioms Sigma-rs derives itself (e.g. "
+                   "from subrelation); none is one of the test question's own assertions, or this "
+                   "would have been recorded as a TQ contradiction instead of halting the run.")
+    if r.get("used"):
+        out += ["", f"The axioms {PROVER_NAMES.get(r['backend'], r['backend'])} used (its proof or "
+                "unsat core, mapped back to KIF; the conjecture is not among them):", "", "```lisp"]
+        out += r["used"] + ["```"]
+    if r.get("problem"):
+        out += ["", f"The TPTP problem it was given is saved as `{r['problem']}`."]
+    out += ["", "## The test question", "", "```lisp", tq_text.rstrip(), "```", "",
+            "## The proof (prover output)", "", "```", proof.rstrip(), "```", ""]
+    path = os.path.join(run_dir, "contradiction.md")
+    with open(path, "w") as fh:
+        fh.write("\n".join(out))
+    return path
+
+
+# ------------------------------------------------------------------ main
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--budget", type=parse_duration, required=True,
+                    help="total testing time, e.g. 8h, 90m, 2h30m")
+    ap.add_argument("--sources", default=os.path.join(HERE, "sources.conf"))
+    ap.add_argument("--provers", default="embedded,e,native,cvc5,iprover,leo3",
+                    help="comma list of provers to try (default: embedded,e,native,cvc5,iprover,leo3; add "
+                         "subprocess for Vampire on PATH); unavailable ones are skipped")
+    ap.add_argument("--cvc5-dir", help="cvc5's CASC package directory (default: newest "
+                    "~/Programs/CVC5/cvc5---*)")
+    ap.add_argument("--iprover", help="the iproveropt executable (default: PATH, ~/workspace/iprover)")
+    ap.add_argument("--leo3", help="Leo-III's jar (default: newest leo3*.jar in ~/Programs/LEO-III-STC, "
+                    "~/workspace/Leo-III)")
+    ap.add_argument("--timeout", type=float, default=60,
+                    help="per-prover time limit for a TQ without (time N) (default 60 s)")
+    ap.add_argument("--max-timeout", type=float, default=300,
+                    help="cap on any TQ's (time N) (default 300 s)")
+    ap.add_argument("--lang", default="fof",
+                    help="TPTP dialect (default fof; a TQ's (minLang tff) raises it)")
+    ap.add_argument("--sumo", default=shutil.which("sumo") or "sumo", help="the sumo executable")
+    ap.add_argument("--kbdir", default=os.path.join(HOME, "workspace", "sumo"),
+                    help="the SUMO directory (default ~/workspace/sumo)")
+    ap.add_argument("--kb-path", default=None,
+                    help="colon-separated directories searched for (file F) names after the TQ's "
+                         "project (default: KBDIR, KBDIR/development, ~/.sigmakee/KBs, "
+                         "~/.sigmakee/KBs/development)")
+    ap.add_argument("--config", default=os.path.join(HOME, ".sigmakee", "KBs", "config.xml"))
+    ap.add_argument("--eprover", help="the E executable (default: config.xml, ~/Programs/E, PATH)")
+    ap.add_argument("--seed", type=int, help="random seed (default: time)")
+    ap.add_argument("--no-halt", action="store_true",
+                    help="record contradictions and keep going instead of halting")
+    ap.add_argument("--list", action="store_true", help="list the sources and their TQ counts, and exit")
+    ap.add_argument("--out", default=os.path.join(HERE, "runs"))
+    args = ap.parse_args()
+
+    kbpath = [expand(d) for d in args.kb_path.split(":")] if args.kb_path else [
+        args.kbdir, os.path.join(args.kbdir, "development"),
+        os.path.join(HOME, ".sigmakee", "KBs"), os.path.join(HOME, ".sigmakee", "KBs", "development")]
+    sources = read_sources(args.sources)
+    for s in sources:
+        s.scan()
+    if args.list or not any(s.tqs for s in sources):
+        for s in sources:
+            print(f"{s.name:12} {len(s.tqs):5} TQs  {s.dir}")
+        sys.exit(0 if args.list else "no TQs found")
+    sources = [s for s in sources if s.tqs]
+
+    start = time.time()
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_dir = os.path.join(args.out, stamp)
+    os.makedirs(os.path.join(run_dir, "logs"))
+    latest = os.path.join(args.out, "latest")
+    if os.path.islink(latest) or not os.path.exists(latest):
+        if os.path.islink(latest):
+            os.remove(latest)
+        os.symlink(stamp, latest)
+    seed = args.seed if args.seed is not None else int(start)
+    rng = random.Random(seed)
+    eprover = find_eprover(args.eprover)
+    log(f"budget {fmt_dur(args.budget)}: started {datetime.datetime.now():%H:%M}, will stop by "
+        f"{datetime.datetime.fromtimestamp(start + args.budget):%H:%M} (seed {seed})")
+    tools = {"cvc5": find_cvc5(args.cvc5_dir), "iprover": find_iprover(args.iprover),
+             "leo3": find_leo3(args.leo3), "eprover": eprover}
+    provers = available_provers(args.sumo, eprover, args.provers.split(","), tools["cvc5"],
+                                tools["iprover"], tools["leo3"])
+    if not provers:
+        sys.exit("no provers available")
+    log(f"provers: {', '.join(provers)}; sources: " +
+        ", ".join(f"{s.name} ({len(s.tqs)})" for s in sources))
+    log(f"results in {run_dir}")
+
+    cache = KBCache(args.sumo, os.path.join(HERE, "cache"))
+    config_files = None
+    rows, done, reason, status = [], set(), "the time budget was spent", 0
+    misses = 0
+    total = sum(len(s.tqs) for s in sources)
+    jsonl = open(os.path.join(run_dir, "results.jsonl"), "a")
+    stop = {"flag": False}
+    signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
+
+    try:
+        while True:
+            if stop["flag"]:
+                reason = "interrupted"; break
+            if len(done) >= total:
+                reason = "every TQ was run once"; break
+            src = rng.choices(sources, weights=[s.weight for s in sources])[0]
+            if all(t in done for t in src.tqs):
+                sources = [s for s in sources if s is not src]
+                continue
+            tq = src.next_tq(rng)
+            if tq in done:
+                continue
+            meta = tq_meta(tq)
+            limit = min(meta["time"] or args.timeout, args.max_timeout)
+            elapsed = time.time() - start
+            if elapsed + limit + 30 > args.budget:
+                # Too long for what is left: leave it for another night and try
+                # others; stop when nothing picked in a while fits.
+                misses += 1
+                if misses >= 200 or args.budget - elapsed < 31:
+                    reason = f"the time budget was spent ({fmt_dur(elapsed)} used)"
+                    break
+                continue
+            misses = 0
+            done.add(tq)
+            if meta["files"]:
+                files, missing = resolve_files(tq, meta["files"], src, kbpath)
+                if files is None:
+                    log(f"skip {tq}: (file {missing}) not found")
+                    continue
+            elif src.opts.get("default_kb") == "config":
+                if config_files is None:
+                    config_files = config_kb_files(args.config, args.kbdir)
+                files = config_files
+            else:
+                names = src.opts.get("default_kb", "Merge.kif,Mid-level-ontology.kif").split(",")
+                files, missing = resolve_files(tq, names, src, kbpath)
+                if files is None:
+                    log(f"skip {tq}: default_kb file {missing} not found")
+                    continue
+            db, err = cache.get(files)
+            if db is None:
+                log(f"skip {tq}: the knowledge base did not load:\n{err}")
+                continue
+            name = os.path.basename(tq).replace(".kif.tq", "")
+            log(f"[{len(done)}] {src.name}/{name} (limit {limit:.0f}s, {fmt_dur(time.time() - start)} used)")
+            results = {}
+            threads = []
+            work = tempfile.mkdtemp(prefix="tqb-tptp-")
+            tptp = os.path.join(work, name + ".p")
+            ext = [b for b in provers if b in EXTERNAL]
+            if ext:
+                lang = "tff" if (meta["lang"] or "").lower() in ("tff", "thf") else args.lang
+                ok, msg = export_tptp(args.sumo, db, tq, lang, tptp)
+                if not ok:
+                    for b in ext:
+                        lp = os.path.join(run_dir, "logs", f"{src.name}__{name}.{b}.log")
+                        open(lp, "w").write(f"# TPTP export failed\n{msg}\n")
+                        results[b] = {"status": "Error", "seconds": 0.0, "proof": False,
+                                      "cmd": msg, "log": lp}
+                    ext = []
+            for b in provers:
+                lp = os.path.join(run_dir, "logs", f"{src.name}__{name}.{b}.log")
+                if b in EXTERNAL:
+                    if b not in ext:
+                        continue
+                    job = lambda b=b, lp=lp: results.__setitem__(b, run_external(b, tptp, limit, lp, tools, tq))
+                else:
+                    job = lambda b=b, lp=lp: results.__setitem__(
+                        b, run_prover(args.sumo, db, tq, b, eprover, args.lang, limit, lp))
+                th = threading.Thread(target=job)
+                th.start(); threads.append(th)
+            for th in threads:
+                th.join()
+            contra = None
+            for b in provers:
+                r = dict(results[b], source=src.name, tq=tq, backend=b, answer=meta["answer"])
+                r["verdict"] = verdict(r, meta["answer"])
+                rows.append(r)
+                jsonl.write(json.dumps(r) + "\n"); jsonl.flush()
+                if r["status"] == "ContradictoryAxioms" and contra is None:
+                    contra = r
+            log("    " + "  ".join(f"{b}={cell(results[b] | {'verdict': verdict(results[b], meta['answer'])})}"
+                                    for b in provers))
+            if contra and contra["backend"] in EXTERNAL and os.path.exists(tptp):
+                saved = os.path.join(run_dir, f"{src.name}__{name}.p")
+                shutil.copy(tptp, saved)
+                contra["problem"] = saved
+            shutil.rmtree(work, ignore_errors=True)
+            if contra:
+                path = write_contradiction(run_dir, contra, files)
+                log(f"CONTRADICTION: {contra['backend']} proved {name} without the conjecture; see {path}")
+                if not args.no_halt:
+                    reason = f"a contradiction was found ({os.path.relpath(path, run_dir)})"
+                    status = 2
+                    break
+    finally:
+        end = time.time()
+        write_report(run_dir, rows, provers,
+                     {"stamp": stamp, "start": datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H:%M"),
+                      "end": datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"),
+                      "budget": args.budget, "used": end - start, "reason": reason})
+        jsonl.close()
+        log(f"done: {reason}; {len({r['tq'] for r in rows})} TQs; report {os.path.join(run_dir, 'report.md')}")
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()
