@@ -348,7 +348,10 @@ def classify(text, rc, killed):
     st = m.group(1) if m else ("Hang" if killed else "Error")
     if killed and not m:
         st = "Hang"
-    has_proof = "Proof" in text
+    # A proof that cites no input at all (just "False", e.g. when Sigma-rs
+    # already reduced the query to 8 = 8) shows nothing about the axioms.
+    has_proof = "Proof" in text and re.search(
+        r"\[(axiom|hypothesis|conjecture|negated_conjecture)\]", text) is not None
     uses_conj = "negated_conjecture" in text
     if st in PROVED and has_proof and not uses_conj:
         st = "ContradictoryAxioms"
