@@ -350,8 +350,12 @@ def classify(text, rc, killed):
         st = "Hang"
     # A proof that cites no input at all (just "False", e.g. when Sigma-rs
     # already reduced the query to 8 = 8) shows nothing about the axioms.
+    # Sigma-rs prints a cited input as [axiom]; TPTP proofs (iProver) give the
+    # role as the second argument of fof/cnf/tff/thf.
     has_proof = "Proof" in text and re.search(
-        r"\[(axiom|hypothesis|conjecture|negated_conjecture)\]", text) is not None
+        r"\[(axiom|hypothesis|conjecture|negated_conjecture)\]"
+        r"|^\s*(?:fof|cnf|tff|thf)\([^,]+,\s*(?:axiom|hypothesis|conjecture|negated_conjecture)\s*,",
+        text, re.M) is not None
     uses_conj = "negated_conjecture" in text
     if st in PROVED and has_proof and not uses_conj:
         st = "ContradictoryAxioms"
