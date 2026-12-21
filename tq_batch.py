@@ -920,6 +920,113 @@ def feature_section(by, provers):
     return lines
 
 
+def compare_runs(run_a, run_b):
+    """comparison.md in run_b: each prover's results on the TQs both runs ran."""
+    runs = []
+    for d in (run_a, run_b):
+        rows = [json.loads(l) for l in open(os.path.join(d, "results.jsonl")) if l.strip()]
+        recover_kb(rows, os.path.join(HERE, "cache"))
+        by = {}
+        for r in rows:
+            by.setdefault(r["tq"], {"source": r["source"]})[r["backend"]] = r
+        mode = next((r.get("selection") for r in rows if r.get("selection")), "sigma")
+        runs.append((os.path.basename(d.rstrip("/")), mode, by))
+    (na, ma, A), (nb, mb, B) = runs
+    common = [t for t in A if t in B]
+    provers = list(dict.fromkeys([b for v in A.values() for b in v if b != "source"] +
+                                 [b for v in B.values() for b in v if b != "source"]))
+    ok = lambda run, t, b: run[t].get(b, {}).get("verdict") == "ok"
+    has = lambda run, b: any(b in run[t] for t in common)
+    la, lb = f"A ({ma})", f"B ({mb})"
+    lines = [f"# Comparison of runs {na} and {nb}", "",
+             f"- **A**: run `{na}`, axiom selection `{ma}`: {SELECTION_TEXT.get(ma, ma)}.",
+             f"- **B**: run `{nb}`, axiom selection `{mb}`: {SELECTION_TEXT.get(mb, mb)}.", "",
+             f"A ran {len(A)} TQs and B {len(B)}; {len(common)} TQs ran in both, and every table below "
+             "counts only those.  A prover that ran in only one of the runs shows - for the other.", "",
+             "## Summary", "",
+             f"| prover | agree in {la} | agree in {lb} | both | only A | only B | "
+             "median time A | median time B |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for b in provers:
+        ia, ib = has(A, b), has(B, b)
+        na_ = sum(ok(A, t, b) for t in common) if ia else None
+        nb_ = sum(ok(B, t, b) for t in common) if ib else None
+        both = [t for t in common if ok(A, t, b) and ok(B, t, b)]
+        ta = _median([A[t][b]["seconds"] for t in both]) if ia and ib else None
+        tb = _median([B[t][b]["seconds"] for t in both]) if ia and ib else None
+        f = lambda x: "-" if x is None else str(x)
+        lines.append(f"| {PROVER_NAMES.get(b, b)} | {f(na_)} | {f(nb_)} | "
+                     f"{len(both) if ia and ib else '-'} | "
+                     f"{sum(1 for t in common if ok(A, t, b) and not ok(B, t, b)) if ia and ib else '-'} | "
+                     f"{sum(1 for t in common if ok(B, t, b) and not ok(A, t, b)) if ia and ib else '-'} | "
+                     f"{f(ta) + ' s' if ta is not None else '-'} | {f(tb) + ' s' if tb is not None else '-'} |")
+    anyof = lambda run, t: any(ok(run, t, b) for b in provers)
+    lines += ["", f"Proved by at least one prover: A {sum(anyof(A, t) for t in common)}, "
+              f"B {sum(anyof(B, t) for t in common)} of {len(common)}.", ""]
+
+    def table(title, groups, order=None):
+        out = ["", f"## {title}", "", "Each cell is A / B.", "",
+               "| group | TQs | " + " | ".join(PROVER_NAMES.get(b, b) for b in provers) + " |",
+               "|---|---:|" + "---:|" * len(provers)]
+        for g in (order or sorted(groups)):
+            ts = groups.get(g)
+            if not ts:
+                continue
+            cells = []
+            for b in provers:
+                x = str(sum(ok(A, t, b) for t in ts)) if has(A, b) else "-"
+                y = str(sum(ok(B, t, b) for t in ts)) if has(B, b) else "-"
+                cells.append(f"{x} / {y}")
+            out.append(f"| {g} | {len(ts)} | " + " | ".join(cells) + " |")
+        return out
+
+    src = {}
+    for t in common:
+        src.setdefault(A[t]["source"], []).append(t)
+    lines += table("By source", src)
+    kbg = {}
+    for t in common:
+        kb = tq_kb(A[t]) or tq_kb(B[t])
+        if kb:
+            kbg.setdefault(_bucket(max(kb["formulas"], 1), KB_FORMULA_EDGES), []).append(t)
+    lines += table("By knowledge-base formulas", kbg,
+                   [_bucket(e, KB_FORMULA_EDGES) for e in KB_FORMULA_EDGES] + [f"> {KB_FORMULA_EDGES[-1]}"])
+    var = {}
+    for t in common:
+        m = re.match(r".+-(merge|milo|all)$", A[t]["source"])
+        if m:
+            var.setdefault(m.group(1), []).append(t)
+    if var:
+        lines += table("Merge only, Merge + MILO, all ontologies", var, list(VARIANTS))
+    pa = {}
+    for t in common:
+        n = tq_problem_axioms(A[t])
+        if n is not None:
+            pa.setdefault(_bucket(n, AXIOM_EDGES), []).append(t)
+    if pa:
+        lines += table("By the size of A's problem (axioms after its selection)", pa,
+                       [_bucket(e, AXIOM_EDGES) for e in AXIOM_EDGES] + [f"> {AXIOM_EDGES[-1]}"])
+    diffs = []
+    for t in common:
+        ch = [f"{PROVER_NAMES.get(b, b)} {'+' if ok(B, t, b) else '-'}"
+              for b in provers if has(A, b) and has(B, b) and ok(A, t, b) != ok(B, t, b)]
+        if ch:
+            diffs.append((A[t]["source"], os.path.basename(t).replace(".kif.tq", ""), ch))
+    lines += ["", "## TQs whose result changed", "",
+              f"{len(diffs)} TQs.  `+` = agrees with the expected answer in B but not in A; "
+              "`-` = in A but not in B.", "", "| source | TQ | changes |", "|---|---|---|"]
+    lines += [f"| {s_} | {n_} | {', '.join(c)} |" for s_, n_, c in sorted(diffs)]
+    contra = [(n_, t, b) for n_, run in ((na, A), (nb, B)) for t in common for b, r in run[t].items()
+              if b != "source" and r.get("status") in ("ContradictoryAxioms", "TQContradiction")]
+    if contra:
+        lines += ["", "## Contradictions", ""] + [
+            f"- run {n_}: {PROVER_NAMES.get(b, b)} on `{os.path.basename(t)}`" for n_, t, b in contra]
+    path = os.path.join(run_b, "comparison.md")
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(path)
+    return 0
+
+
 def add_runs(run_dir, rows, others):
     """Append to rows the results of other runs' TQs that run_dir lacks (by TQ
     text, so a copy under another source counts as present), copying their logs
@@ -1618,6 +1725,29 @@ class Archive:
 
 # ------------------------------------------------------------------ main
 
+def read_tq_list(path, sources, source_for):
+    """[(Source, tq)] to run in order: the TQs of a run directory (in the order
+    it ran them), or of a file with one TQ path per line, optionally after its
+    source label and a tab."""
+    out = []
+    if os.path.isdir(path):
+        for l in open(os.path.join(path, "results.jsonl")):
+            r = json.loads(l)
+            out.append((r["source"], r["tq"]))
+    else:
+        for line in open(path):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            label, _, tq = line.rpartition("\t")
+            tq = expand(tq)
+            if not label:
+                label = next((s.label(tq) for s in sources if tq.startswith(s.dir + os.sep)), "list")
+            out.append((label, tq))
+    out = list(dict.fromkeys(out))
+    return [(source_for(label, tq), tq) for label, tq in out if os.path.exists(tq)]
+
+
 def archive_only(args, sources, source_for, kb_files, cache):
     """--archive without --budget: write TQs to the archive without proving them."""
     archive = Archive(expand(args.archive), args.sumo)
@@ -1714,11 +1844,20 @@ def main():
                          "proved in these runs (default: every run in --out) to --variants-dir, "
                          "and exit")
     ap.add_argument("--variants-dir", default=os.path.join(HERE, "variants"))
+    ap.add_argument("--tq-list", metavar="RUN_DIR|FILE",
+                    help="run exactly these TQs, in order, instead of random picks: those of a "
+                         "run directory (to repeat a run with other settings) or a file of TQ paths")
+    ap.add_argument("--compare", metavar="RUN_DIR", nargs=2,
+                    help="compare two runs on the TQs both ran (e.g. --selection sigma against "
+                         "--selection prover); writes comparison.md in the second, and exit")
     ap.add_argument("--out", default=os.path.join(HERE, "runs"))
     args = ap.parse_args()
     if args.report:
         sys.exit(rewrite_report(expand(args.report), [expand(d) for d in args.add_from]))
-    if args.budget is None and not args.list and args.make_variants is None and not args.archive:
+    if args.compare:
+        sys.exit(compare_runs(*[expand(d) for d in args.compare]))
+    if args.budget is None and not args.list and args.make_variants is None and not args.archive \
+            and not args.compare:
         ap.error("--budget is required")
 
     kbpath = [expand(d) for d in args.kb_path.split(":")] if args.kb_path else [
@@ -1807,13 +1946,20 @@ def main():
 
     archive = Archive(expand(args.archive), args.sumo) if args.archive else None
     pending = []          # siblings of a grouped TQ, run right after it
+    fixed = read_tq_list(expand(args.tq_list), sources, source_for) if args.tq_list else None
+    if fixed is not None:
+        log(f"running the {len(fixed)} TQs of {args.tq_list}, in its order")
     try:
         while True:
             if stop["flag"]:
                 reason = "interrupted"; break
             if len(done) >= total:
                 reason = "every TQ was run once"; break
-            if pending:
+            if fixed is not None:
+                if not fixed:
+                    reason = "every listed TQ was run"; break
+                src, tq = fixed.pop(0)
+            elif pending:
                 src, tq = pending.pop(0)
             else:
                 src = rng.choices(sources, weights=[s.weight for s in sources])[0]
@@ -1843,7 +1989,7 @@ def main():
             misses = 0
             done.add(tq)
             seen_text.add(digest)
-            if src.grouped:
+            if src.grouped and fixed is None:
                 pending += [(src, t) for t in src.siblings(tq) if t not in done]
             files, why = kb_files(tq, meta, src)
             if files is None:

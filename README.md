@@ -217,3 +217,18 @@ source), the TQ's comments as `% English`, its source path and `% Status`
 `--include DIR`, so the includes resolve.  Without `--budget` nothing is
 proved: the TQs of every source (or of the `--archive-from` runs) are archived,
 about 2 s each on a Merge + MILO knowledge base.
+
+## Comparing two runs: `--tq-list` and `--compare`
+
+    ./tq_batch.py --budget 6h --selection prover --no-halt          # run B: random TQs
+    ./tq_batch.py --budget 3h --tq-list runs/B --no-halt            # run A: the same TQs, with SInE
+    ./tq_batch.py --compare runs/A runs/B                           # writes runs/B/comparison.md
+
+`--tq-list` runs exactly the TQs of a run directory, in the order it ran them
+(or those of a file of TQ paths, one per line), instead of picking at random.
+`--compare` counts only the TQs both runs ran, and gives each prover's results
+in A and in B: overall with median times, by source, by knowledge-base size,
+by version (Merge only, Merge + MILO, all ontologies) and by the size of A's
+problem, then lists every TQ whose result changed.  Run the slower setting
+first (`--selection prover` takes several times longer per TQ), so the
+faster one can repeat all of its TQs.
