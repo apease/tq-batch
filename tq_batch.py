@@ -1120,6 +1120,7 @@ def main():
     config_files = None
     rows, done, reason, status = [], set(), "the time budget was spent", 0
     misses = 0
+    seen_text = set()
     total = sum(len(s.tqs) for s in sources)
     jsonl = open(os.path.join(run_dir, "results.jsonl"), "a")
     stop = {"flag": False}
@@ -1139,6 +1140,12 @@ def main():
             tq = src.next_tq(rng)
             if tq in done:
                 continue
+            digest = hashlib.sha1(open(tq, "rb").read()).hexdigest()
+            if digest in seen_text:
+                # The same TQ under another source (e.g. modal/tests and
+                # sumo/tests/Modals): run it once a session.
+                done.add(tq)
+                continue
             meta = tq_meta(tq)
             limit = min(meta["time"] or args.timeout, args.max_timeout)
             elapsed = time.time() - start
@@ -1152,6 +1159,7 @@ def main():
                 continue
             misses = 0
             done.add(tq)
+            seen_text.add(digest)
             if meta["files"]:
                 files, missing = resolve_files(tq, meta["files"], src, kbpath)
                 if files is None:
@@ -1172,7 +1180,7 @@ def main():
                 log(f"skip {tq}: the knowledge base did not load:\n{err}")
                 continue
             name = os.path.basename(tq).replace(".kif.tq", "")
-            log(f"[{len(done)}] {src.name}/{name} (limit {limit:.0f}s, {fmt_dur(time.time() - start)} used)")
+            log(f"[{len(seen_text)}] {src.name}/{name} (limit {limit:.0f}s, {fmt_dur(time.time() - start)} used)")
             results = {}
             threads = []
             work = tempfile.mkdtemp(prefix="tqb-tptp-")

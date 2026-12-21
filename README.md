@@ -56,6 +56,9 @@ cites no axioms at all (a conjecture Sigma-rs already reduced to, e.g.,
   uncomment its `discover ~/workspace ...` line to add every project under
   `~/workspace` that holds `.kif.tq` files.  See the comments in
   `sources.conf` for `exclude=`, `weight=`, `root=` and `default_kb=`.
+- A TQ whose text is identical to one already run in the session is skipped,
+  so a test copied into two sources (e.g. `modal/tests` and
+  `sumo/tests/Modals`) runs once a night.
 
 Each TQ runs against a knowledge base of exactly the files its `(file F)` lines
 name.  A name is looked up in the TQ's own directory and its parents (up to
