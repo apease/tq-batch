@@ -981,7 +981,7 @@ def write_report(run_dir, rows, provers, meta):
     with open(os.path.join(run_dir, "report.md"), "w") as fh:
         fh.write("\n".join(lines))
     with open(os.path.join(run_dir, "results.csv"), "w", newline="") as fh:
-        w = csv.writer(fh)
+        w = csv.writer(fh, lineterminator="\n")
         w.writerow(["source", "tq", "backend", "status", "seconds", "proof", "expected", "verdict"]
                    + list(FEATURE_KEYS))
         for r in rows:

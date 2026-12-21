@@ -1,4 +1,11 @@
 cache/
-runs/
+# Runs: keep each run's reports (report.md, results.csv, contradiction.md),
+# not its logs, problems or results.jsonl.
+runs/*
+!runs/2*/
+runs/2*/*
+!runs/2*/report.md
+!runs/2*/results.csv
+!runs/2*/contradiction.md
 __pycache__/
 *.pyc
