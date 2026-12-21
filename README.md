@@ -80,9 +80,9 @@ takes about 20 s.
 
 | file | contents |
 |---|---|
-| `report.md` | summary per prover and per source, then one row per TQ with each prover's result |
+| `report.md` | summary per prover, per source and per proof characteristic, each prover's own proofs, then one row per TQ with each prover's result |
 | `results.jsonl` | one line per TQ and prover, written as each finishes (survives a crash) |
-| `results.csv` | the same as a table |
+| `results.csv` | the same as a table, with each proof's characteristics |
 | `logs/SOURCE__TQ.PROVER.log` | the full output of each run, with its command line |
 | `contradiction.md` | only after a contradiction: the TQ, its files, the command to reproduce it, the cited axioms with file and line, and the whole proof |
 
@@ -100,3 +100,31 @@ test inconsistency detection), so these are listed in a section of the report
 instead.  A proof axiom counts as the TQ's when it matches one of the TQ's
 assertions after variables, `-`/`_` and spacing are made uniform.  Exit status 0 = finished, 2 = halted on a contradiction
 (`--no-halt` records contradictions and keeps going).
+
+## Proof characteristics
+
+Every proof a prover prints is characterized, and the characteristics are stored
+in `results.jsonl` (the `features` field) and in `results.csv`:
+
+| field | meaning |
+|---|---|
+| `steps` | steps of the proof as printed (Sigma-rs's KIF proof for Vampire and E; the TPTP derivation for iProver and Leo-III; none for cvc5, which gives only its unsat core) |
+| `axioms` | inputs the proof uses other than the conjecture, the TQ's own assertions included |
+| `symbols` | distinct relations, functions and constants in those axioms and the conjecture |
+| `higher_order` | a relation (not a connective) takes a formula as an argument; a list headed by a connective or a lowerCamelCase name counts as a formula, since SUMO names functions in UpperCamelCase |
+| `numbers` | a numeric literal appears |
+| `arithmetic` | an arithmetic function or comparison appears (`AdditionFn`, `RemainderFn`, `greaterThan`, ..., or TPTP's `$sum`, `$less`, ...) |
+| `horn` | every axiom clausifies to clauses with at most one positive literal (worked out without expanding the CNF; true when there are no axioms) |
+
+SUPr prints no proof, and a proof E closes inside Leo-III cites every input,
+so neither has characteristics.
+
+The report's **By proof characteristics** matrix places each TQ by one proof
+of it: the proof with the fewest steps among those that used the conjecture,
+with cvc5's step-less cores coming last. Each cell counts the TQs in that row
+that the prover agreed on. **Proofs each prover found** summarizes each
+prover's own proofs.
+
+`./tq_batch.py --report runs/STAMP` recomputes the characteristics from a
+finished run's logs and rewrites its `report.md`, `results.csv` and
+`results.jsonl`. It works on runs made before characteristics were recorded.

@@ -31,7 +31,8 @@ Results go to runs/STAMP/ (and runs/latest):
   results.jsonl   one line per TQ and prover, written as it finishes
   results.csv     the same, as a table
   logs/           each run's full output
-  report.md       the comparison table, written at the end
+  report.md       the comparison tables (per prover, per source, per proof
+                  characteristic), written at the end
   contradiction.md
                   written, and the batch halted, when a prover proves a TQ
                   with a proof that does not use the negated conjecture: the
@@ -205,6 +206,160 @@ def sigma_proof_axioms(text):
         if tag == "axiom":
             out.append(rest.split("\n        ->")[0].strip())
     return out
+
+
+# ------------------------------------------------------------------ proof characteristics
+
+LOGICAL = {"and", "or", "not", "=>", "<=>", "forall", "exists", "equal"}
+QUANT = {"forall", "exists"}
+ARITH_KIF = {"AdditionFn", "SubtractionFn", "MultiplicationFn", "DivisionFn", "RemainderFn",
+             "FloorFn", "CeilingFn", "RoundFn", "AbsoluteValueFn", "ExponentiationFn",
+             "SquareRootFn", "MaxFn", "MinFn", "SuccessorFn", "PredecessorFn", "ReciprocalFn",
+             "greaterThan", "lessThan", "greaterThanOrEqualTo", "lessThanOrEqualTo"}
+KIF_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+')
+NUMBER = re.compile(r"-?\d+(\.\d+)?([eE]-?\d+)?$")
+
+
+def kif_parse(text):
+    """Every top-level form of a KIF text as nested lists of token strings."""
+    out, stack = [], [[]]
+    for tok in KIF_TOKEN.findall(re.sub(r";[^\n]*", "", text)):
+        if tok == "(":
+            stack.append([])
+        elif tok == ")":
+            if len(stack) > 1:
+                f = stack.pop()
+                stack[-1].append(f)
+        else:
+            stack[-1].append(tok)
+    return [f for f in stack[0] if isinstance(f, list)]
+
+
+def _atoms(form):
+    """The symbol tokens of a parsed form."""
+    if isinstance(form, str):
+        return [form]
+    return [t for x in form for t in _atoms(x)]
+
+
+def kif_symbols(form):
+    """The non-logical constants of a form: relations, functions and instances;
+    no variables, connectives, numbers or strings."""
+    return {t for t in _atoms(form) if t[0] not in "?@\"" and t not in LOGICAL and not NUMBER.match(t)}
+
+
+def _is_formula(x):
+    """Is this argument a formula?  SUMO names relations in lowerCamelCase and
+    functions in UpperCamelCase, so a list headed by a connective or a lowercase
+    constant is a formula, and one headed by an uppercase name is a term."""
+    return isinstance(x, list) and bool(x) and isinstance(x[0], str) and (
+        x[0] in LOGICAL or (x[0][0].islower() and x[0][0] not in "?@"))
+
+
+def kif_higher_order(form, top=True):
+    """Does a relation (not a connective) take a formula as an argument?"""
+    if not isinstance(form, list) or not form:
+        return False
+    head = form[0]
+    if isinstance(head, str) and head in QUANT:
+        return any(kif_higher_order(x) for x in form[2:])
+    if isinstance(head, str) and head in LOGICAL and head != "equal":
+        return any(kif_higher_order(x) for x in form[1:])
+    return any(_is_formula(x) or kif_higher_order(x, False) for x in form[1:])
+
+
+def _max_pos(f, pos=True):
+    """The most positive literals in any clause of the CNF of f (under the given
+    polarity), computed without expanding the CNF.  f is Horn when this is <= 1."""
+    if not isinstance(f, list) or not f or not isinstance(f[0], str) or f[0] not in LOGICAL - {"equal"}:
+        return 1 if pos else 0
+    h, a = f[0], f[1:]
+    if h in QUANT:
+        return max((_max_pos(x, pos) for x in a[1:]), default=0)
+    if h == "not":
+        return _max_pos(a[0], not pos) if a else 0
+    if h == "and":
+        vals = [_max_pos(x, pos) for x in a]
+        return (max(vals, default=0) if pos else sum(vals))
+    if h == "or":
+        vals = [_max_pos(x, pos) for x in a]
+        return (sum(vals) if pos else max(vals, default=0))
+    if h == "=>" and len(a) == 2:
+        return (_max_pos(a[0], False) + _max_pos(a[1], True) if pos
+                else max(_max_pos(a[0], True), _max_pos(a[1], False)))
+    if h == "<=>" and len(a) == 2:
+        p, q = a
+        if pos:
+            return max(_max_pos(p, False) + _max_pos(q, True), _max_pos(q, False) + _max_pos(p, True))
+        return max(_max_pos(p, True), _max_pos(q, False)) + max(_max_pos(p, False), _max_pos(q, True))
+    return 1 if pos else 0
+
+
+def kif_horn(form):
+    return _max_pos(form) <= 1
+
+
+def tq_query(path):
+    """The (query ...) form of a TQ, parsed, or None."""
+    for f in kif_parse(open(path, encoding="utf-8", errors="replace").read()):
+        if f and f[0] == "query" and len(f) > 1:
+            return f[1]
+    return None
+
+
+ARITH_OP = re.compile(r"\$(sum|difference|product|quotient(_[eft])?|remainder_[eft]|less|lesseq|greater"
+                      r"|greatereq|uminus|floor|ceiling|truncate|round|to_int|to_rat|to_real)\b")
+
+
+def proof_text(text):
+    """The TPTP proof section of a log (iProver, Leo-III), or ''."""
+    return text[text.find("SZS output start"):text.find("SZS output end")] if "SZS output start" in text else ""
+
+
+TPTP_STEP = re.compile(r"^\s*(?:fof|cnf|tff|thf)\(\s*[\w']+\s*,\s*(\w+)\s*,", re.M)
+
+
+def proof_record(backend, text):
+    """(steps, axiom KIF texts) of the proof in a prover's log, or (None, None)
+    when the log holds no proof that can be read.  steps is None when the prover
+    gives only the axioms (cvc5's unsat core)."""
+    if "Proof (SUO-KIF)" in text:                                  # Sigma-rs: Vampire, E
+        body = text[text.find("Proof (SUO-KIF)"):]
+        steps = len(re.findall(r"^\s*\d+\. \[", body, re.M))
+        return steps, sigma_proof_axioms(text)
+    used = []
+    if "# Axioms used (KIF):" in text:
+        for line in text.split("# Axioms used (KIF):", 1)[1].splitlines():
+            if line.startswith("#   "):
+                used.append(line[4:].strip())
+    if "SZS output start" in text:                                 # iProver, Leo-III
+        proof = text[text.find("SZS output start"):text.find("SZS output end")]
+        if "inference(e," in proof:                                 # closed by E inside Leo-III
+            return None, None
+        steps = sum(1 for role in TPTP_STEP.findall(proof) if role != "type")
+        return steps, used
+    if "unsat core:" in text:                                      # cvc5
+        return None, used
+    return None, None
+
+
+def proof_features(backend, text, query):
+    """The characteristics of the proof in a log, or None if there is none.
+    Axioms are the proof's inputs other than the conjecture (the TQ's own
+    assertions included); symbols, numbers, arithmetic and higher-order use are
+    taken over the axioms and the conjecture; Horn over the axioms alone."""
+    steps, used = proof_record(backend, text)
+    if used is None:
+        return None
+    forms = [f for a in used for f in kif_parse(a)[:1]]
+    allf = forms + ([query] if query is not None else [])
+    toks = [t for f in allf for t in _atoms(f)]
+    return {"steps": steps, "axioms": len(used),
+            "symbols": len(set().union(*[kif_symbols(f) for f in allf])) if allf else None,
+            "higher_order": any(kif_higher_order(f) for f in allf),
+            "numbers": any(NUMBER.match(t) for t in toks),
+            "arithmetic": any(t in ARITH_KIF for t in toks) or bool(ARITH_OP.search(proof_text(text))),
+            "horn": all(kif_horn(f) for f in forms)}          # vacuously true with no axioms
 
 
 def config_kb_files(config_path, kbdir):
@@ -616,6 +771,135 @@ def run_external(backend, tptp, timeout, logpath, tools, tq=None):
 
 # ------------------------------------------------------------------ reports
 
+FEATURE_KEYS = ("steps", "axioms", "symbols", "higher_order", "numbers", "arithmetic", "horn")
+
+
+def features_of(r, query):
+    """The proof characteristics of a result row (None if it has no readable proof)."""
+    if r["status"] not in PROVED + ("ContradictoryAxioms", "TQContradiction"):
+        return None
+    try:
+        text = open(r["log"], errors="replace").read()
+    except OSError:
+        return None
+    return proof_features(r["backend"], text, query)
+
+
+def reference_features(v, provers):
+    """One proof's characteristics to stand for a TQ: among the proofs that used
+    the conjecture, the one with the fewest steps (proofs that give only their
+    axioms, like cvc5's unsat core, come after any with steps)."""
+    cands = [v[b]["features"] for b in provers
+             if b in v and v[b]["status"] in PROVED and v[b].get("features")]
+    if not cands:
+        return None
+    return min(cands, key=lambda f: (f["steps"] is None, f["steps"] or 0, f["axioms"] or 0))
+
+
+def _bucket(n, edges):
+    lo = 1
+    for e in edges:
+        if n <= e:
+            return f"{lo}–{e}"
+        lo = e + 1
+    return f"> {edges[-1]}"
+
+
+STEP_EDGES, SYMBOL_EDGES = (10, 25, 50, 100), (5, 10, 20, 40)
+
+
+def feature_rows(ref):
+    """(characteristic, value) rows a TQ's reference proof falls in."""
+    if ref is None:
+        return []
+    yesno = lambda x: "unknown" if x is None else ("yes" if x else "no")
+    return [("proof steps", "unknown (cvc5 core only)" if ref["steps"] is None
+             else _bucket(ref["steps"], STEP_EDGES)),
+            ("symbols", "unknown" if ref["symbols"] is None else _bucket(ref["symbols"], SYMBOL_EDGES)),
+            ("higher-order relations", yesno(ref["higher_order"])),
+            ("numbers", yesno(ref["numbers"])),
+            ("arithmetic", yesno(ref["arithmetic"])),
+            ("all axioms Horn", yesno(ref["horn"]))]
+
+
+def feature_section(by, provers):
+    """The report section breaking results down by proof characteristics."""
+    refs = {k: reference_features(v, provers) for k, v in by.items()}
+    groups = {}
+    for k, ref in refs.items():
+        for row in feature_rows(ref):
+            groups.setdefault(row, []).append(k)
+    order = {"proof steps": [_bucket(e, STEP_EDGES) for e in STEP_EDGES] + [f"> {STEP_EDGES[-1]}",
+                                                                           "unknown (cvc5 core only)"],
+             "symbols": [_bucket(e, SYMBOL_EDGES) for e in SYMBOL_EDGES] + [f"> {SYMBOL_EDGES[-1]}", "unknown"]}
+    yn = ["yes", "no", "unknown"]
+    chars = ["proof steps", "symbols", "higher-order relations", "numbers", "arithmetic", "all axioms Horn"]
+    unread = [k for k, r in refs.items() if r is None]
+    nobody = sum(1 for k in unread if not any(by[k].get(b, {}).get("status") in PROVED for b in provers))
+    unproved = (f"{nobody} TQs were proved by no prover, and {len(unread) - nobody} only by provers "
+                "without a readable proof (SUPr, or Leo-III through E); neither group is in this table")
+    lines = ["", "### By proof characteristics", "",
+             "Each TQ that some prover proved is placed by one proof of it: of the proofs "
+             "that used the conjecture, the one with the fewest steps.  A cell is the number of "
+             "those TQs the prover agreed on.  Steps are the steps of the proof as printed; "
+             "symbols are the distinct relations, functions and constants in its axioms and the "
+             "conjecture; higher-order means a relation takes a formula as an argument; "
+             "arithmetic means an arithmetic function or comparison (AdditionFn, greaterThan, "
+             "$sum, ...); Horn means every axiom's clauses have at most one positive literal (true of a proof with no axioms).  "
+             "SUPr prints no proof, and Leo-III's proofs that E closed list every input, so "
+             "neither is used to place a TQ.  cvc5 gives only its unsat core, so its proofs have "
+             "no step count.",
+             "", unproved + ".", "",
+             "| characteristic | value | TQs | " + " | ".join(PROVER_NAMES.get(b, b) for b in provers) + " |",
+             "|---|---|---:|" + "---:|" * len(provers)]
+    for c in chars:
+        for val in order.get(c, yn):
+            ks = groups.get((c, val))
+            if not ks:
+                continue
+            lines.append(f"| {c} | {val} | {len(ks)} | " + " | ".join(
+                str(sum(1 for k in ks if by[k].get(b, {}).get("verdict") == "ok")) for b in provers) + " |")
+    lines += ["", "### Proofs each prover found", "",
+              "Over each prover's own readable proofs: how many, their median steps and symbols, and "
+              "how many use higher-order relations, numbers or arithmetic, or have only Horn axioms.", "",
+              "| prover | readable proofs | median steps | median symbols | higher-order | numbers | "
+              "arithmetic | all Horn |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    med = lambda xs: "-" if not xs else f"{sorted(xs)[len(xs) // 2]}"
+    for b in provers:
+        fs = [v[b]["features"] for v in by.values() if b in v and v[b]["status"] in PROVED and v[b].get("features")]
+        lines.append(f"| {PROVER_NAMES.get(b, b)} | {len(fs)} | "
+                     f"{med([f['steps'] for f in fs if f['steps'] is not None])} | "
+                     f"{med([f['symbols'] for f in fs if f['symbols'] is not None])} | "
+                     + " | ".join(str(sum(1 for f in fs if f[k])) for k in ("higher_order", "numbers", "arithmetic", "horn"))
+                     + " |")
+    return lines
+
+
+def rewrite_report(run_dir):
+    """Recompute proof characteristics for a finished run and rewrite its report."""
+    rows = [json.loads(l) for l in open(os.path.join(run_dir, "results.jsonl")) if l.strip()]
+    if not rows:
+        return "no results in " + run_dir
+    queries = {}
+    for r in rows:
+        if r["tq"] not in queries:
+            queries[r["tq"]] = tq_query(r["tq"]) if os.path.exists(r["tq"]) else None
+        r["features"] = features_of(r, queries[r["tq"]])
+    provers = list(dict.fromkeys(r["backend"] for r in rows))
+    old = open(os.path.join(run_dir, "report.md")).read() if os.path.exists(os.path.join(run_dir, "report.md")) else ""
+    m = re.search(r"Started (\S+ \S+), finished (\S+ \S+); budget (\S+), used (\S+)\.", old)
+    reason = re.search(r"Stopped because: (.*)\.", old)
+    stamp = os.path.basename(run_dir.rstrip("/"))
+    meta = {"stamp": stamp, "start": m.group(1) if m else "?", "end": m.group(2) if m else "?",
+            "budget": parse_duration(m.group(3)) if m else 0, "used": parse_duration(m.group(4)) if m else 0,
+            "reason": reason.group(1) if reason else "?"}
+    write_report(run_dir, rows, provers, meta)
+    with open(os.path.join(run_dir, "results.jsonl"), "w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+    print(os.path.join(run_dir, "report.md"))
+    return 0
+
 def verdict(r, answer):
     """Did this run agree with the TQ's expected answer?"""
     st = r["status"]
@@ -668,6 +952,7 @@ def write_report(run_dir, rows, provers, meta):
         tqs = [v for (s, _), v in by.items() if s == src]
         lines.append(f"| {src} | {len(tqs)} | " + " | ".join(
             str(sum(1 for v in tqs if v.get(b, {}).get("verdict") == "ok")) for b in provers) + " |")
+    lines += feature_section(by, provers)
     tqc = [r for r in rows if r["status"] == "TQContradiction"]
     if tqc:
         lines += ["", "## TQs whose own assertions contradict the knowledge base", "",
@@ -697,10 +982,13 @@ def write_report(run_dir, rows, provers, meta):
         fh.write("\n".join(lines))
     with open(os.path.join(run_dir, "results.csv"), "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["source", "tq", "backend", "status", "seconds", "proof", "expected", "verdict"])
+        w.writerow(["source", "tq", "backend", "status", "seconds", "proof", "expected", "verdict"]
+                   + list(FEATURE_KEYS))
         for r in rows:
+            f = r.get("features") or {}
             w.writerow([r["source"], r["tq"], r["backend"], r["status"], r["seconds"],
-                        r["proof"], r["answer"] or "yes", r["verdict"]])
+                        r["proof"], r["answer"] or "yes", r["verdict"]]
+                       + ["" if f.get(k) is None else f[k] for k in FEATURE_KEYS])
 
 
 def write_contradiction(run_dir, r, files):
@@ -752,7 +1040,7 @@ def write_contradiction(run_dir, r, files):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("--budget", type=parse_duration, required=True,
+    ap.add_argument("--budget", type=parse_duration,
                     help="total testing time, e.g. 8h, 90m, 2h30m")
     ap.add_argument("--sources", default=os.path.join(HERE, "sources.conf"))
     ap.add_argument("--provers", default="embedded,e,native,cvc5,iprover,leo3",
@@ -782,8 +1070,15 @@ def main():
     ap.add_argument("--no-halt", action="store_true",
                     help="record contradictions and keep going instead of halting")
     ap.add_argument("--list", action="store_true", help="list the sources and their TQ counts, and exit")
+    ap.add_argument("--report", metavar="RUN_DIR",
+                    help="rewrite RUN_DIR's report.md and results.csv from its results.jsonl and logs "
+                         "(adding proof characteristics to an older run), and exit")
     ap.add_argument("--out", default=os.path.join(HERE, "runs"))
     args = ap.parse_args()
+    if args.report:
+        sys.exit(rewrite_report(expand(args.report)))
+    if args.budget is None and not args.list:
+        ap.error("--budget is required")
 
     kbpath = [expand(d) for d in args.kb_path.split(":")] if args.kb_path else [
         args.kbdir, os.path.join(args.kbdir, "development"),
@@ -907,9 +1202,11 @@ def main():
             for th in threads:
                 th.join()
             contra = None
+            query = tq_query(tq)
             for b in provers:
                 r = dict(results[b], source=src.name, tq=tq, backend=b, answer=meta["answer"])
                 r["verdict"] = verdict(r, meta["answer"])
+                r["features"] = features_of(r, query)
                 rows.append(r)
                 jsonl.write(json.dumps(r) + "\n"); jsonl.flush()
                 if r["status"] == "ContradictoryAxioms" and contra is None:
