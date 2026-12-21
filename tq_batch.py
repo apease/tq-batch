@@ -875,11 +875,44 @@ def feature_section(by, provers):
     return lines
 
 
-def rewrite_report(run_dir):
-    """Recompute proof characteristics for a finished run and rewrite its report."""
+def add_runs(run_dir, rows, others):
+    """Append to rows the results of other runs' TQs that run_dir lacks (by TQ
+    text, so a copy under another source counts as present), copying their logs
+    into run_dir/logs.  Each added row is tagged with the run it came from."""
+    def digest(path):
+        try:
+            return hashlib.sha1(open(path, "rb").read()).hexdigest()
+        except OSError:
+            return path
+    have = {digest(t) for t in {r["tq"] for r in rows}}
+    added = 0
+    for other in others:
+        stamp = os.path.basename(other.rstrip("/"))
+        new = [json.loads(l) for l in open(os.path.join(other, "results.jsonl")) if l.strip()]
+        take = {t for t in {r["tq"] for r in new} if digest(t) not in have}
+        for r in new:
+            if r["tq"] not in take:
+                continue
+            if r.get("log") and os.path.exists(r["log"]):
+                dest = os.path.join(run_dir, "logs", os.path.basename(r["log"]))
+                shutil.copy(r["log"], dest)
+                r["log"] = dest
+            r.setdefault("added_from", stamp)
+            rows.append(r)
+        have |= {digest(t) for t in take}
+        added += len(take)
+        log(f"added {len(take)} TQs from {stamp}")
+    return added
+
+
+def rewrite_report(run_dir, add_from=()):
+    """Recompute proof characteristics for a finished run and rewrite its report,
+    first adding the TQs of the add_from runs that it lacks."""
     rows = [json.loads(l) for l in open(os.path.join(run_dir, "results.jsonl")) if l.strip()]
     if not rows:
         return "no results in " + run_dir
+    if add_from:
+        add_runs(run_dir, rows, add_from)
     queries = {}
     for r in rows:
         if r["tq"] not in queries:
@@ -899,6 +932,19 @@ def rewrite_report(run_dir):
             fh.write(json.dumps(r) + "\n")
     print(os.path.join(run_dir, "report.md"))
     return 0
+
+def added_note(rows):
+    """A line naming the runs whose TQs were merged into this report, if any."""
+    srcs = {}
+    for r in rows:
+        if r.get("added_from"):
+            srcs.setdefault(r["added_from"], set()).add(r["tq"])
+    if not srcs:
+        return []
+    return ["", "Added afterwards: " + "; ".join(
+        f"{len(t)} TQs from run {s} ({', '.join(sorted({r['source'] for r in rows if r.get('added_from') == s}))})"
+        for s, t in sorted(srcs.items())) + ".  The times above are this run's own."]
+
 
 def verdict(r, answer):
     """Did this run agree with the TQ's expected answer?"""
@@ -931,7 +977,7 @@ def write_report(run_dir, rows, provers, meta):
              f"Started {meta['start']}, finished {meta['end']}; budget {fmt_dur(meta['budget'])}, "
              f"used {fmt_dur(meta['used'])}.  {len(by)} TQs, provers: "
              + ", ".join(PROVER_NAMES.get(b, b) for b in provers) + ".", "",
-             f"Stopped because: {meta['reason']}.", "", "## Summary", "",
+             f"Stopped because: {meta['reason']}."] + added_note(rows) + ["", "## Summary", "",
              "| prover | runs | agree with expected answer | proved | proved, unverified | "
              "not proved | wrong verdict | KB contradictions | TQ contradictions |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -1073,10 +1119,13 @@ def main():
     ap.add_argument("--report", metavar="RUN_DIR",
                     help="rewrite RUN_DIR's report.md and results.csv from its results.jsonl and logs "
                          "(adding proof characteristics to an older run), and exit")
+    ap.add_argument("--add-from", metavar="RUN_DIR", action="append", default=[],
+                    help="with --report: first add the results of RUN_DIR's TQs that the report "
+                         "lacks (repeatable)")
     ap.add_argument("--out", default=os.path.join(HERE, "runs"))
     args = ap.parse_args()
     if args.report:
-        sys.exit(rewrite_report(expand(args.report)))
+        sys.exit(rewrite_report(expand(args.report), [expand(d) for d in args.add_from]))
     if args.budget is None and not args.list:
         ap.error("--budget is required")
 

@@ -1,24 +1,27 @@
 # TQ batch report 20261221-003949
 
-Started 2026-12-21 00:39, finished 2026-12-21 05:56; budget 5h18m, used 5h17m.  459 TQs, provers: Vampire (embedded), E, SUPr, cvc5, iProver, Leo-III.
+Started 2026-12-21 00:39, finished 2026-12-21 05:56; budget 5h18m, used 5h17m.  485 TQs, provers: Vampire (embedded), E, SUPr, cvc5, iProver, Leo-III.
 
 Stopped because: the time budget was spent (5h17m used).
+
+Added afterwards: 26 TQs from run 20261221-081316 (modal).  The times above are this run's own.
 
 ## Summary
 
 | prover | runs | agree with expected answer | proved | proved, unverified | not proved | wrong verdict | KB contradictions | TQ contradictions |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Vampire (embedded) | 459 | 278 | 268 | 0 | 191 | 0 | 0 | 0 |
-| E | 459 | 247 | 237 | 1 | 222 | 0 | 0 | 0 |
-| SUPr | 459 | 198 | 188 | 188 | 271 | 0 | 0 | 0 |
-| cvc5 | 459 | 282 | 272 | 0 | 187 | 0 | 0 | 0 |
-| iProver | 459 | 262 | 252 | 0 | 206 | 0 | 0 | 1 |
-| Leo-III | 459 | 248 | 238 | 235 | 221 | 0 | 0 | 0 |
+| Vampire (embedded) | 485 | 292 | 275 | 7 | 210 | 0 | 0 | 0 |
+| E | 485 | 254 | 237 | 1 | 248 | 0 | 0 | 0 |
+| SUPr | 485 | 210 | 193 | 193 | 292 | 0 | 0 | 0 |
+| cvc5 | 485 | 289 | 272 | 0 | 213 | 0 | 0 | 0 |
+| iProver | 485 | 269 | 252 | 0 | 232 | 0 | 0 | 1 |
+| Leo-III | 485 | 269 | 252 | 246 | 233 | 0 | 0 | 0 |
 
 ### By source
 
 | source | TQs | Vampire (embedded) agrees | E agrees | SUPr agrees | cvc5 agrees | iProver agrees | Leo-III agrees |
 |---|---:|---:|---:|---:|---:|---:|---:|
+| modal | 26 | 14 | 7 | 12 | 7 | 7 | 21 |
 | spatial | 101 | 97 | 96 | 84 | 96 | 97 | 97 |
 | sumo | 126 | 61 | 35 | 56 | 50 | 52 | 35 |
 | temporal | 121 | 10 | 7 | 17 | 26 | 7 | 7 |
@@ -28,26 +31,27 @@ Stopped because: the time budget was spent (5h17m used).
 
 Each TQ that some prover proved is placed by one proof of it: of the proofs that used the conjecture, the one with the fewest steps.  A cell is the number of those TQs the prover agreed on.  Steps are the steps of the proof as printed; symbols are the distinct relations, functions and constants in its axioms and the conjecture; higher-order means a relation takes a formula as an argument; arithmetic means an arithmetic function or comparison (AdditionFn, greaterThan, $sum, ...); Horn means every axiom's clauses have at most one positive literal (true of a proof with no axioms).  SUPr prints no proof, and Leo-III's proofs that E closed list every input, so neither is used to place a TQ.  cvc5 gives only its unsat core, so its proofs have no step count.
 
-154 TQs were proved by no prover, and 9 only by provers without a readable proof (SUPr, or Leo-III through E); neither group is in this table.
+164 TQs were proved by no prover, and 22 only by provers without a readable proof (SUPr, or Leo-III through E); neither group is in this table.
 
 | characteristic | value | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| proof steps | 1–10 | 47 | 47 | 39 | 42 | 46 | 40 | 39 |
-| proof steps | 11–25 | 170 | 170 | 163 | 112 | 163 | 170 | 163 |
+| proof steps | 1–10 | 48 | 48 | 39 | 42 | 46 | 40 | 40 |
+| proof steps | 11–25 | 172 | 172 | 163 | 112 | 163 | 170 | 165 |
 | proof steps | 26–50 | 49 | 49 | 34 | 19 | 34 | 41 | 35 |
 | proof steps | 51–100 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
 | proof steps | > 100 | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | proof steps | unknown (cvc5 core only) | 28 | 0 | 0 | 6 | 28 | 0 | 0 |
-| symbols | 1–5 | 57 | 56 | 52 | 50 | 56 | 53 | 52 |
+| symbols | 1–5 | 60 | 59 | 52 | 50 | 56 | 53 | 55 |
 | symbols | 6–10 | 151 | 147 | 139 | 102 | 146 | 144 | 139 |
 | symbols | 11–20 | 85 | 62 | 45 | 27 | 69 | 53 | 46 |
 | symbols | 21–40 | 3 | 3 | 1 | 0 | 1 | 2 | 1 |
-| higher-order relations | no | 296 | 268 | 237 | 179 | 272 | 252 | 238 |
+| higher-order relations | yes | 2 | 2 | 0 | 0 | 0 | 0 | 2 |
+| higher-order relations | no | 297 | 269 | 237 | 179 | 272 | 252 | 239 |
 | numbers | yes | 42 | 14 | 8 | 18 | 42 | 8 | 8 |
-| numbers | no | 254 | 254 | 229 | 161 | 230 | 244 | 230 |
+| numbers | no | 257 | 257 | 229 | 161 | 230 | 244 | 233 |
 | arithmetic | yes | 27 | 4 | 2 | 5 | 27 | 2 | 2 |
-| arithmetic | no | 269 | 264 | 235 | 174 | 245 | 250 | 236 |
-| all axioms Horn | yes | 205 | 177 | 148 | 160 | 182 | 166 | 149 |
+| arithmetic | no | 272 | 267 | 235 | 174 | 245 | 250 | 239 |
+| all axioms Horn | yes | 208 | 180 | 148 | 160 | 182 | 166 | 152 |
 | all axioms Horn | no | 91 | 91 | 89 | 19 | 90 | 86 | 89 |
 
 ### Proofs each prover found
@@ -61,7 +65,7 @@ Over each prover's own readable proofs: how many, their median steps and symbols
 | SUPr | 0 | - | - | 0 | 0 | 0 | 0 |
 | cvc5 | 272 | - | 8 | 0 | 43 | 27 | 190 |
 | iProver | 252 | 17 | 8 | 0 | 9 | 4 | 165 |
-| Leo-III | 3 | 4 | 1 | 0 | 3 | 2 | 3 |
+| Leo-III | 6 | 10 | 2 | 2 | 3 | 2 | 6 |
 
 ## TQs whose own assertions contradict the knowledge base
 
@@ -75,6 +79,32 @@ Thm = Theorem (proof uses the conjecture); Thm* = Theorem with no proof printed 
 
 | source | TQ | expected | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
 |---|---|---|---|---|---|---|---|---|
+| modal | M01_necessity_implies_truth | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | Thm* 7.7s |
+| modal | M02_possibility_not_truth | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M03_knowledge_is_factive | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | Thm* 8.0s |
+| modal | M04_belief_not_factive | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M05_knowledge_distributes_over_and | yes | Thm* 26.9s | GaveUp | Thm* 1.5s | GaveUp | Unknown | Thm* 7.3s |
+| modal | M06_obligation_implies_permission | yes | Thm* 8.2s | GaveUp | Thm* 1.9s | GaveUp | Unknown | Thm* 7.9s |
+| modal | M07_holds_during_not_now | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M08_nested_knowledge | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | Thm* 20.6s |
+| modal | M09_knowledge_closed_under_known_rules | yes | Thm* 27.3s | GaveUp | GaveUp | GaveUp | Unknown | Thm* 9.4s |
+| modal | M11_TQM10_area51_obligation | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M12_likely_negation_not_likely | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M13_likely_not_unlikely | yes | T/O | GaveUp | Thm* 5.4s | GaveUp | Unknown | T/O |
+| modal | M14_likely_not_truth | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M15_likely_does_not_aggregate | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | M16_likely_is_monotone | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | Thm* 33.9s |
+| modal | M17_doubts_not_believes | yes | T/O | GaveUp | Thm* 1.6s | GaveUp | Unknown | T/O |
+| modal | M18_doubts_is_intensional | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | MP01_fitch_knowability | yes | Thm* 1.7s | GaveUp | CSat | GaveUp | Unknown | Thm 4.2s |
+| modal | MP02_ortcutt_de_re | no | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | MP03_necessity_of_identity | yes | Thm* 1.5s | GaveUp | GaveUp | GaveUp | Unknown | Thm 4.4s |
+| modal | MP04_hesperus_belief_transparency | yes | Thm* 7.5s | GaveUp | Thm* 1.6s | GaveUp | Unknown | Thm* 6.3s |
+| modal | MP05_barcan_formula | yes | Thm* 1.4s | GaveUp | GaveUp | GaveUp | Unknown | Thm 4.5s |
+| modal | MP06_muddy_children_two | yes | T/O | GaveUp | CSat | GaveUp | Unknown | Thm* 15.1s |
+| modal | MP07_chisholm_contrary_to_duty | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | T/O |
+| modal | MP08_ross_paradox | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | Thm* 7.6s |
+| modal | MP09_aqvist_epistemic_obligation | yes | T/O | GaveUp | GaveUp | GaveUp | Unknown | Thm* 7.2s |
 | spatial | H1_scene_consistent | no | T/O | T/O | GaveUp | T/O | T/O | T/O |
 | spatial | H2_two_openings_perforation | yes | Thm 1.9s | Thm 2.2s | Thm* 1.8s | Thm 1.0s | Thm 13.1s | Thm* 6.2s |
 | spatial | H3_perforation_not_cavity | yes | Thm 1.6s | Thm 1.6s | Thm* 1.6s | Thm 0.9s | Thm 1.3s | Thm* 4.7s |

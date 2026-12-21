@@ -133,3 +133,6 @@ prover's own proofs.
 `./tq_batch.py --report runs/STAMP` recomputes the characteristics from a
 finished run's logs and rewrites its `report.md`, `results.csv` and
 `results.jsonl`. It works on runs made before characteristics were recorded.
+Add `--add-from runs/OTHER` (repeatable) to merge another run's results for TQs
+the report lacks (matched by TQ text, so a copy under another source counts as
+present); their logs are copied in and the report notes what was added.
