@@ -136,3 +136,84 @@ finished run's logs and rewrites its `report.md`, `results.csv` and
 Add `--add-from runs/OTHER` (repeatable) to merge another run's results for TQs
 the report lacks (matched by TQ text, so a copy under another source counts as
 present); their logs are copied in and the report notes what was added.
+
+## Who selects the axioms: `--selection`
+
+By default (`--selection sigma`) Sigma-rs's SInE picks the axioms relevant to
+each TQ, and every prover is given that selection.  With `--selection prover`,
+Sigma-rs sends the whole knowledge base (`sumo test --full-kb`, and
+`sumo translate --test --full-kb` for the external provers), and each prover
+that can select axioms does so itself:
+
+| prover | its own selection |
+|---|---|
+| Vampire, standalone (`subprocess`, added automatically in this mode when `vampire` is on PATH) | yes: its CASC portfolio (`--vampire-portfolio`), whose strategies apply SInE |
+| E | yes: Sigma-rs runs it with `--auto`, which includes `--sine=Auto` |
+| Leo-III | yes: its relevance filter (`--noaxiomselection` is dropped) |
+| Vampire, embedded | no: Sigma-rs runs it with `sine_selection off` |
+| SUPr, cvc5, iProver | no |
+
+The report's header names the mode.  Compare a `--selection prover` run with a
+default one to see how each prover's own selection does against SInE's.
+
+## Knowledge-base and problem size
+
+Each result records the size of the TQ's whole knowledge base (`kb`: files,
+top-level formulas and distinct symbols, counted from the KIF files and cached
+in `cache/`) and the number of axioms in the TPTP problem the provers were
+given (`problem_axioms`).  The report has a **By knowledge-base size** table,
+sorted by formulas and again by symbols, and a **By problem size** table.
+`--report` fills in the KB size of older runs from the cached KB their logs
+name.
+
+## Merge only, Merge + MILO, all ontologies: `--make-variants`
+
+    ./tq_batch.py --make-variants [RUN_DIR ...]     # default: every run in runs/
+
+For every TQ some run proved with a KIF proof (Vampire or E, whose proofs cite
+each axiom's file and line), this writes three versions to `variants/`:
+
+| version | loads | carries in the TQ itself |
+|---|---|---|
+| `merge/` | Merge.kif | every axiom the proof cites from other files, plus the declarations (`instance`, `subclass`, `domain`, ...) of their symbols that Merge lacks |
+| `milo/` | Merge.kif, Mid-level-ontology.kif | the same, for files other than these two |
+| `all/` | every ontology of config.xml, and the TQ's own files | nothing extra |
+
+So an axiom from Economy.kif is written into the Merge and Merge + MILO
+versions, and found in Economy.kif in the all-ontologies one.  The versions
+show how well SInE (or a prover's own selection) copes when most of the
+knowledge base is irrelevant to the proof.  `variants/manifest.json` lists,
+for each TQ, the run and proof it came from, the axioms cited per file, how
+many were written in per version, and how many proof axioms Sigma-rs derived
+itself (these cannot be written in, so a Merge-only version can fail for want
+of one).  `sources.conf` lists `variants/` as the grouped source `sine`: the
+three versions of a TQ run one after another, as sources `sine-merge`,
+`sine-milo` and `sine-all`, and the report compares them in **Merge only, Merge
++ MILO, all ontologies**.  Paths in the generated `(file "...")` lines are
+absolute and quoted.  Run `--make-variants` again after new runs to cover more
+TQs.
+
+## TPTP archive: `--archive DIR`
+
+    ./tq_batch.py --archive DIR [--archive-from RUN_DIR ...] [--archive-limit N]
+    ./tq_batch.py --budget 8h --archive DIR          # archive each TQ as it runs
+
+writes TQs as TPTP problems laid out like the TPTP library:
+
+| path | contents |
+|---|---|
+| `Problems/SOURCE/NAME+1.p` | the whole knowledge base by `include('Axioms/...')`, then the TQ's own assertions and its conjecture |
+| `Problems/SOURCE/NAME+2.p` | self-contained: the axioms Sigma-rs's SInE selected, as the provers are given them |
+| `Axioms/STEM+N.ax` | one file per ontology file (a project's own files are prefixed with the project, e.g. `winograd_background+0.ax`), one of axioms Sigma-rs derives (`SUMO_derived`), and for tff/thf one of type declarations (`SUMO_types`) |
+| `Axioms/index.json` | which axiom files hold which ontology file's formulas |
+
+`+` is TPTP's form character for fof; tff uses `_` and thf `^`.  Problems share
+axiom files: one is reused when it holds all but a few of a problem's formulas
+from that ontology file (compared without their names, which Sigma-rs numbers
+per knowledge base), and the few it lacks go into the problem; a new version
+is written only when that fails.  Each problem's header gives its domain (the
+source), the TQ's comments as `% English`, its source path and `% Status`
+(`Theorem` for `(answer yes)`).  Set `$TPTP` to DIR, or give a prover
+`--include DIR`, so the includes resolve.  Without `--budget` nothing is
+proved: the TQs of every source (or of the `--archive-from` runs) are archived,
+about 2 s each on a Merge + MILO knowledge base.

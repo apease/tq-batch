@@ -4,6 +4,8 @@ Started 2026-12-21 00:17, finished 2026-12-21 00:38; budget 5h40m, used 21m09s. 
 
 Stopped because: a contradiction was found (contradiction.md).
 
+Axiom selection: Sigma-rs's SInE selects the axioms; every prover gets that selection.
+
 ## Summary
 
 | prover | runs | agree with expected answer | proved | proved, unverified | not proved | wrong verdict | KB contradictions | TQ contradictions |
@@ -59,6 +61,58 @@ Over each prover's own readable proofs: how many, their median steps and symbols
 | cvc5 | 20 | - | 9 | 0 | 1 | 1 | 13 |
 | iProver | 19 | 21 | 8 | 0 | 1 | 2 | 11 |
 | Leo-III | 0 | - | - | 0 | 0 | 0 | 0 |
+
+### By knowledge-base size
+
+Every TQ runs against the knowledge base its `(file F)` lines (or its source's default) name.  Formulas are the KB's top-level SUO-KIF statements; symbols are its distinct relations, functions and constants.
+
+| KB formulas | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1001–10000 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| 10001–20000 | 26 | 18 | 18 | 11 | 19 | 18 | 18 |
+| > 50000 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+
+| KB symbols | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 501–2000 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| 2001–5000 | 26 | 18 | 18 | 11 | 19 | 18 | 18 |
+| > 10000 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+
+Each knowledge base, sorted by formulas:
+
+| knowledge base | formulas | symbols | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ROE_Master.kif + ROE_Supplementary.kif + ROE_Series.kif | 2100 | 571 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + Transportation.kif | 7194 | 1833 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO | 15910 | 3753 | 6 | 6 | 6 | 5 | 6 | 6 | 6 |
+| Merge + MILO + background.kif | 15932 | 3753 | 2 | 2 | 2 | 1 | 2 | 2 | 2 |
+| Merge + MILO + proposed_sumo_additions.kif | 16089 | 3756 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 2 more | 16311 | 3773 | 4 | 0 | 0 | 0 | 1 | 0 | 0 |
+| Merge + MILO + DateTime.kif + DateTimeReasoning.kif | 16313 | 3782 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 3 more | 16418 | 3789 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + DateTime.kif + DateTimeReasoning.kif + DateTimeWordProblems.kif | 16427 | 3799 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + TransportDetail.kif + temporal-structural.kif + 4 more | 16448 | 3797 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + Transportation.kif | 17386 | 4174 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + winograd_terms.kif + background.kif | 18956 | 4226 | 8 | 8 | 8 | 4 | 8 | 8 | 8 |
+| all SUMO ontologies (56 files) | 148851 | 26049 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+
+Sorted by symbols:
+
+| knowledge base | symbols | formulas | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ROE_Master.kif + ROE_Supplementary.kif + ROE_Series.kif | 571 | 2100 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + Transportation.kif | 1833 | 7194 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO | 3753 | 15910 | 6 | 6 | 6 | 5 | 6 | 6 | 6 |
+| Merge + MILO + background.kif | 3753 | 15932 | 2 | 2 | 2 | 1 | 2 | 2 | 2 |
+| Merge + MILO + proposed_sumo_additions.kif | 3756 | 16089 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 2 more | 3773 | 16311 | 4 | 0 | 0 | 0 | 1 | 0 | 0 |
+| Merge + MILO + DateTime.kif + DateTimeReasoning.kif | 3782 | 16313 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 3 more | 3789 | 16418 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + TransportDetail.kif + temporal-structural.kif + 4 more | 3797 | 16448 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + DateTime.kif + DateTimeReasoning.kif + DateTimeWordProblems.kif | 3799 | 16427 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + Transportation.kif | 4174 | 17386 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + winograd_terms.kif + background.kif | 4226 | 18956 | 8 | 8 | 8 | 4 | 8 | 8 | 8 |
+| all SUMO ontologies (56 files) | 26049 | 148851 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 
 ## Every TQ
 

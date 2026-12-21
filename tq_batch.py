@@ -40,12 +40,20 @@ Results go to runs/STAMP/ (and runs/latest):
                   the command to reproduce it and the whole proof, with the
                   source line of every axiom.
 
+Other modes (see README.md): --selection prover sends the whole KB and lets
+provers select their own axioms; --make-variants writes Merge-only,
+Merge+MILO and all-ontologies versions of proved TQs; --archive DIR writes TQs
+as TPTP problems with shared axiom files; --report RUN_DIR rewrites a report.
+
 Exit status: 0 when the budget ran out or every TQ ran, 2 on a contradiction,
 1 on an error.
 """
 import argparse, csv, datetime, glob, hashlib, json, os, random, re, shlex, shutil
 import signal, subprocess, sys, tempfile, threading, time
 import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tqkb  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
@@ -60,6 +68,13 @@ PROVER_NAMES = {"embedded": "Vampire (embedded)", "subprocess": "Vampire (subpro
 # would send (`sumo translate --test`, same SInE selection) and run directly.
 EXTERNAL = ("cvc5", "iprover", "leo3")
 PROVED = ("Theorem", "Unsatisfiable")
+SELECTION_TEXT = {
+    "sigma": "Sigma-rs's SInE selects the axioms; every prover gets that selection",
+    "prover": "Sigma-rs sends the whole KB (--full-kb, no SInE); Vampire's portfolio (the "
+              "subprocess backend), E (--auto, which includes --sine=Auto) and Leo-III (its "
+              "relevance filter) select their own axioms; embedded Vampire (SInE off inside "
+              "Sigma-rs), SUPr, cvc5 and iProver get the whole KB"}
+VARIANTS = ("merge", "milo", "all")
 
 
 # ------------------------------------------------------------------ helpers
@@ -94,7 +109,26 @@ class Source:
         self.name, self.dir, self.opts = name, expand(directory), opts
         self.exclude = set(filter(None, opts.get("exclude", "").split(",")))
         self.weight = float(opts.get("weight", 1))
+        # grouped=yes: the directory holds one subdirectory per version of each
+        # TQ (e.g. variants/merge, variants/milo, variants/all); when one is
+        # picked the others run right after it, and each version is reported
+        # as a source of its own, NAME-SUBDIR.
+        self.grouped = opts.get("grouped", "no").lower() in ("yes", "true", "1")
         self.tqs, self.queue = [], []
+
+    def label(self, tq):
+        if not self.grouped:
+            return self.name
+        rel = os.path.relpath(tq, self.dir).split(os.sep)
+        return f"{self.name}-{rel[0]}" if len(rel) > 1 else self.name
+
+    def siblings(self, tq):
+        rel = os.path.relpath(tq, self.dir).split(os.sep)
+        if len(rel) < 2:
+            return []
+        tail = os.path.join(*rel[1:])
+        return [p for p in (os.path.join(self.dir, d, tail) for d in sorted(os.listdir(self.dir)))
+                if p != tq and os.path.isfile(p)]
 
     def scan(self):
         out = []
@@ -517,7 +551,7 @@ def classify(text, rc, killed):
     return st, has_proof
 
 
-def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath):
+def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath, selection="sigma"):
     tmp = tempfile.mkdtemp(prefix="tqb-")
     try:
         shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
@@ -525,6 +559,13 @@ def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath):
                "--lang", lang, "--timeout", str(int(timeout))]
         if backend == "e":
             cmd += ["--eprover", eprover]
+        if selection == "prover":
+            # No SInE in Sigma-rs: the whole KB goes to the prover.  E's --auto
+            # (which Sigma-rs uses) includes --sine=Auto; standalone Vampire's
+            # portfolio strategies apply its own SInE.
+            cmd.append("--full-kb")
+            if backend == "subprocess":
+                cmd.append("--vampire-portfolio")
         cmd.append(tq)
         env = dict(os.environ, SIGMA_PINNED_OWNERSHIP_DISABLE="1")
         t = time.time()
@@ -559,13 +600,16 @@ FORMULA = re.compile(r"^(fof|tff|cnf|thf)\((\w+)\s*,\s*(\w+)\s*,")
 ARITH = re.compile(r"\$(sum|difference|product|quotient|less|lesseq|greater|greatereq|int|rat|real|uminus|to_int|to_real)\b")
 
 
-def export_tptp(sumo, db_master, tq, lang, path):
+def export_tptp(sumo, db_master, tq, lang, path, full_kb=False):
     """Write the TPTP problem Sigma-rs would give a prover for tq, with each
-    formula's KIF as a comment.  Returns (ok, message)."""
+    formula's KIF as a comment (the whole KB, with no SInE, when full_kb).
+    Returns (ok, message)."""
     tmp = tempfile.mkdtemp(prefix="tqb-")
     try:
         shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
         cmd = [sumo, "-q", "--db", tmp, "translate", "--test", tq, "--lang", lang, "--show-kif"]
+        if full_kb:
+            cmd.append("--full-kb")
         env = dict(os.environ, SIGMA_PINNED_OWNERSHIP_DISABLE="1")
         with open(path, "w") as fh:
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.PIPE,
@@ -641,8 +685,9 @@ def run_external(backend, tptp, timeout, logpath, tools, tq=None):
         leo_tptp = tptp[:-2] + ".leo.p"
         with open(leo_tptp, "w") as fh:
             fh.write(parenthesize_negated_equalities(open(tptp, errors="replace").read()))
-        cmd = ["java", "-Xss128m", "-Xmx4g", "-jar", tools["leo3"], leo_tptp, "-t", str(int(timeout)),
-               "-p", "--noaxiomselection"]
+        cmd = ["java", "-Xss128m", "-Xmx4g", "-jar", tools["leo3"], leo_tptp, "-t", str(int(timeout)), "-p"]
+        if tools.get("selection") != "prover":
+            cmd.append("--noaxiomselection")     # Sigma-rs has already selected
         if tools.get("eprover"):
             cmd += ["-a", "e=" + tools["eprover"]]
         killed = False
@@ -905,6 +950,144 @@ def add_runs(run_dir, rows, others):
     return added
 
 
+AXIOM_EDGES = (250, 500, 1000, 2000, 5000, 20000)
+KB_FORMULA_EDGES = (1000, 10000, 20000, 50000)
+KB_SYMBOL_EDGES = (500, 2000, 5000, 10000)
+
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    return xs[len(xs) // 2] if xs else None
+
+
+def _agree(by, ks, b):
+    return sum(1 for k in ks if by[k].get(b, {}).get("verdict") == "ok")
+
+
+def tq_kb(v):
+    """A TQ's knowledge-base size, from any of its rows."""
+    return next((r["kb"] for r in v.values() if isinstance(r, dict) and r.get("kb")), None)
+
+
+def tq_problem_axioms(v):
+    return next((r["problem_axioms"] for r in v.values()
+                 if isinstance(r, dict) and r.get("problem_axioms") is not None), None)
+
+
+def size_section(by, provers):
+    """Results by the size of the whole knowledge base and of the problem the
+    provers were given."""
+    names = " | ".join(PROVER_NAMES.get(b, b) for b in provers)
+    groups = {}
+    for k, v in by.items():
+        kb = tq_kb(v)
+        if kb:
+            groups.setdefault((kb["formulas"], kb["symbols"], kb.get("label", f"{kb['files']} files")), []).append(k)
+    if not groups:
+        return []
+    lines = ["", "### By knowledge-base size", "",
+             "Every TQ runs against the knowledge base its `(file F)` lines (or its source's "
+             "default) name.  Formulas are the KB's top-level SUO-KIF statements; symbols are its "
+             "distinct relations, functions and constants.", ""]
+    for what, idx_, edges in (("formulas", 0, KB_FORMULA_EDGES), ("symbols", 1, KB_SYMBOL_EDGES)):
+        bk = {}
+        for g, ks in groups.items():
+            bk.setdefault(_bucket(max(g[idx_], 1), edges), []).extend(ks)
+        lines += [f"| KB {what} | TQs | {names} |", "|---|---:|" + "---:|" * len(provers)]
+        for b_ in [_bucket(e, edges) for e in edges] + [f"> {edges[-1]}"]:
+            if b_ in bk:
+                lines.append(f"| {b_} | {len(bk[b_])} | " +
+                             " | ".join(str(_agree(by, bk[b_], b)) for b in provers) + " |")
+        lines.append("")
+    lines += ["Each knowledge base, sorted by formulas:", "",
+             f"| knowledge base | formulas | symbols | TQs | {names} |",
+             "|---|---:|---:|---:|" + "---:|" * len(provers)]
+    for (n, sy, label), ks in sorted(groups.items()):
+        lines.append(f"| {label} | {n} | {sy} | {len(ks)} | " +
+                     " | ".join(str(_agree(by, ks, b)) for b in provers) + " |")
+    order_f = [g for g in sorted(groups)]
+    order_s = sorted(groups, key=lambda g: (g[1], g[0]))
+    if order_s != order_f:
+        lines += ["", "Sorted by symbols:", "",
+                  f"| knowledge base | symbols | formulas | TQs | {names} |",
+                  "|---|---:|---:|---:|" + "---:|" * len(provers)]
+        for g in order_s:
+            ks = groups[g]
+            lines.append(f"| {g[2]} | {g[1]} | {g[0]} | {len(ks)} | " +
+                         " | ".join(str(_agree(by, ks, b)) for b in provers) + " |")
+    else:
+        lines += ["", "Sorted by symbols the order is the same."]
+    pa = {}
+    for k, v in by.items():
+        n = tq_problem_axioms(v)
+        if n is not None:
+            pa.setdefault(_bucket(n, AXIOM_EDGES), []).append(k)
+    if pa:
+        order = [_bucket(e, AXIOM_EDGES) for e in AXIOM_EDGES] + [f"> {AXIOM_EDGES[-1]}"]
+        lines += ["", "### By problem size", "",
+                  "Axioms in the TPTP problem the provers were given (after Sigma-rs's SInE, or "
+                  "the whole KB with `--selection prover`), the TQ's own assertions included:", "",
+                  f"| axioms given | TQs | {names} |", "|---|---:|" + "---:|" * len(provers)]
+        for b_ in order:
+            if b_ in pa:
+                ks = pa[b_]
+                lines.append(f"| {b_} | {len(ks)} | " + " | ".join(str(_agree(by, ks, b)) for b in provers) + " |")
+    return lines
+
+
+def variant_section(by, provers):
+    """How each prover does on the Merge-only, Merge+MILO and all-ontologies
+    versions of the same TQs (sources NAME-merge, NAME-milo, NAME-all)."""
+    fam = {}
+    for (src, tq), v in by.items():
+        m = re.match(r"(.+)-(merge|milo|all)$", src)
+        if m:
+            fam.setdefault((m.group(1), os.path.basename(tq)), {})[m.group(2)] = (src, tq)
+    full = {k: g for k, g in fam.items() if all(x in g for x in VARIANTS)}
+    if not full:
+        return []
+    names = " | ".join(PROVER_NAMES.get(b, b) for b in provers)
+    lines = ["", "### Merge only, Merge + MILO, all ontologies", "",
+             f"{len(full)} TQs ran in all three versions.  In the Merge-only and Merge + MILO "
+             "versions, the axioms the TQ's proof needs from other files are written into the TQ; "
+             "the all-ontologies version loads every ontology instead, so the prover (or SInE) "
+             "must find them among many axioms the proof does not need.", "",
+             f"| version | median KB formulas | median axioms given | {names} |",
+             "|---|---:|---:|" + "---:|" * len(provers)]
+    for var in VARIANTS:
+        ks = [g[var] for g in full.values()]
+        kbf = _median([(tq_kb(by[k]) or {}).get("formulas") for k in ks])
+        pa = _median([tq_problem_axioms(by[k]) for k in ks])
+        lines.append(f"| {var} | {kbf if kbf is not None else '-'} | {pa if pa is not None else '-'} | " +
+                     " | ".join(str(_agree(by, ks, b)) for b in provers) + " |")
+    lost = {b: sum(1 for g in full.values() if by[g["merge"]].get(b, {}).get("verdict") == "ok"
+                   and by[g["all"]].get(b, {}).get("verdict") != "ok") for b in provers}
+    lines += ["", "Proved in the Merge-only version but not with all ontologies: " +
+              ", ".join(f"{PROVER_NAMES.get(b, b)} {n}" for b, n in lost.items()) + "."]
+    return lines
+
+
+def recover_kb(rows, cachedir):
+    """Set each row's KB size from the cached KB its TQ's Sigma-rs log names
+    (so runs from before it was recorded get it too)."""
+    found = {}
+    for r in rows:
+        if r["tq"] in found:
+            continue
+        try:
+            first = open(r["log"], errors="replace").readline()
+        except (OSError, KeyError, TypeError):
+            continue
+        m = re.search(r"(/\S+/cache/[0-9a-f]+\.lmdb)", first)
+        if m and os.path.exists(m.group(1) + ".files"):
+            files = [l.strip() for l in open(m.group(1) + ".files") if l.strip()]
+            if all(os.path.exists(f) for f in files):
+                found[r["tq"]] = tqkb.kb_stats(files, cachedir)
+    for r in rows:
+        if r["tq"] in found:
+            r["kb"] = found[r["tq"]]
+
+
 def rewrite_report(run_dir, add_from=()):
     """Recompute proof characteristics for a finished run and rewrite its report,
     first adding the TQs of the add_from runs that it lacks."""
@@ -913,6 +1096,7 @@ def rewrite_report(run_dir, add_from=()):
         return "no results in " + run_dir
     if add_from:
         add_runs(run_dir, rows, add_from)
+    recover_kb(rows, os.path.join(HERE, "cache"))
     queries = {}
     for r in rows:
         if r["tq"] not in queries:
@@ -925,7 +1109,8 @@ def rewrite_report(run_dir, add_from=()):
     stamp = os.path.basename(run_dir.rstrip("/"))
     meta = {"stamp": stamp, "start": m.group(1) if m else "?", "end": m.group(2) if m else "?",
             "budget": parse_duration(m.group(3)) if m else 0, "used": parse_duration(m.group(4)) if m else 0,
-            "reason": reason.group(1) if reason else "?"}
+            "reason": reason.group(1) if reason else "?",
+            "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma")}
     write_report(run_dir, rows, provers, meta)
     with open(os.path.join(run_dir, "results.jsonl"), "w") as fh:
         for r in rows:
@@ -977,7 +1162,8 @@ def write_report(run_dir, rows, provers, meta):
              f"Started {meta['start']}, finished {meta['end']}; budget {fmt_dur(meta['budget'])}, "
              f"used {fmt_dur(meta['used'])}.  {len(by)} TQs, provers: "
              + ", ".join(PROVER_NAMES.get(b, b) for b in provers) + ".", "",
-             f"Stopped because: {meta['reason']}."] + added_note(rows) + ["", "## Summary", "",
+             f"Stopped because: {meta['reason']}."] + added_note(rows) + [
+             "", f"Axiom selection: {SELECTION_TEXT[meta.get('selection', 'sigma')]}.", "", "## Summary", "",
              "| prover | runs | agree with expected answer | proved | proved, unverified | "
              "not proved | wrong verdict | KB contradictions | TQ contradictions |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -999,6 +1185,8 @@ def write_report(run_dir, rows, provers, meta):
         lines.append(f"| {src} | {len(tqs)} | " + " | ".join(
             str(sum(1 for v in tqs if v.get(b, {}).get("verdict") == "ok")) for b in provers) + " |")
     lines += feature_section(by, provers)
+    lines += size_section(by, provers)
+    lines += variant_section(by, provers)
     tqc = [r for r in rows if r["status"] == "TQContradiction"]
     if tqc:
         lines += ["", "## TQs whose own assertions contradict the knowledge base", "",
@@ -1081,7 +1269,395 @@ def write_contradiction(run_dir, r, files):
     return path
 
 
+# ------------------------------------------------------------------ TQ versions by ontology
+
+CITE = re.compile(r"-> (\S+\.kif):(\d+)")
+FILE_LINE = re.compile(r"^\(\s*file\s+[^)]*\)[ \t]*\n?", re.M)
+
+
+def proof_citations(text):
+    """[(file, line)] of the axioms a Sigma-rs KIF proof cites, in order."""
+    body = text[text.find("Proof (SUO-KIF)"):] if "Proof (SUO-KIF)" in text else ""
+    return list(dict.fromkeys((f, int(n)) for f, n in CITE.findall(body)))
+
+
+def uncited_axioms(text, tq):
+    """[axiom] steps of a Sigma-rs proof with no source line that are not the TQ's
+    own assertions: axioms Sigma-rs derived (e.g. from subrelation)."""
+    body = text[text.find("Proof (SUO-KIF)"):] if "Proof (SUO-KIF)" in text else ""
+    own = tq_assertions(tq)
+    n = 0
+    for st in re.split(r"\n\s*\d+\. \[", body)[1:]:
+        tag, _, rest = st.partition("]")
+        if tag == "axiom" and "\n        -> " not in rest and norm_kif(rest.split("\n        ->")[0].strip()) not in own:
+            n += 1
+    return n
+
+
+def make_variants(run_dirs, out_dir, kb_files_for, kbdir, config_files):
+    """Write, for every TQ a run proved with a KIF proof (Vampire or E), a
+    Merge-only, a Merge+MILO and an all-ontologies version.  The first two load
+    only their base files and carry, written into the TQ, every axiom the proof
+    cites from other files, plus those axioms' symbols' declarations (instance,
+    subclass, domain, ...) from other files; the third loads every ontology of
+    config.xml and the TQ's own files and carries nothing extra."""
+    merge = os.path.join(kbdir, "Merge.kif")
+    milo = os.path.join(kbdir, "Mid-level-ontology.kif")
+    picked = {}
+    for d in run_dirs:
+        jl = os.path.join(d, "results.jsonl")
+        if not os.path.exists(jl):
+            continue
+        for l in open(jl):
+            r = json.loads(l)
+            if (r.get("verdict") != "ok" or r["status"] not in PROVED or (r.get("answer") or "yes") != "yes"
+                    or r["backend"] not in ("embedded", "e", "subprocess") or not os.path.exists(r["tq"])
+                    or re.search(r"-(merge|milo|all)$", r["source"])):
+                continue
+            try:
+                text = open(r["log"], errors="replace").read()
+            except OSError:
+                continue
+            cites = proof_citations(text)
+            if not cites:
+                continue
+            key = hashlib.sha1(open(r["tq"], "rb").read()).hexdigest()
+            prev = picked.get(key)
+            rank = ("embedded", "subprocess", "e").index(r["backend"])
+            if prev is None or rank < prev[0]:
+                picked[key] = (rank, r, cites, uncited_axioms(text, r["tq"]), d)
+    indexes, manifest, written = {}, [], 0
+    for rank, r, cites, uncited, run in sorted(picked.values(), key=lambda x: (x[1]["source"], x[1]["tq"])):
+        tq = r["tq"]
+        own, why = kb_files_for(tq, r["source"])
+        if own is None:
+            log(f"variants: skip {tq}: {why}")
+            continue
+        all_files = list(dict.fromkeys(config_files + own))
+        if any(f not in all_files for f, _ in cites):
+            all_files += [f for f in dict.fromkeys(f for f, _ in cites) if f not in all_files]
+        ikey = tqkb.files_key(all_files)
+        if ikey not in indexes:
+            indexes[ikey] = tqkb.KBIndex(all_files)
+        idx = indexes[ikey]
+        text = open(tq, encoding="utf-8", errors="replace").read()
+        name = os.path.basename(tq)[:-len(".kif.tq")]
+        entry = {"tq": tq, "source": r["source"], "run": os.path.basename(run.rstrip("/")),
+                 "prover": r["backend"], "cited": len(cites), "uncited_derived": uncited,
+                 "cited_by_file": {}, "inlined": {}}
+        for f, _ in cites:
+            entry["cited_by_file"][os.path.basename(f)] = entry["cited_by_file"].get(os.path.basename(f), 0) + 1
+        for var, base in (("merge", [merge]), ("milo", [merge, milo]), ("all", all_files)):
+            inline, seen = [], set()
+            for f, ln in cites:
+                if f in base:
+                    continue
+                form = tqkb.FileForms.get(f).at(ln)
+                if form and tqkb.norm(form) not in seen:
+                    seen.add(tqkb.norm(form)); inline.append((f, ln, form))
+            # Declarations of symbols the base files do not know.
+            known = idx.symbols_of(base)
+            need = set().union(*[tqkb.symbols(t) for _, _, t in inline]) - known if inline else set()
+            done_syms = set()
+            for _ in range(3):
+                new = set()
+                for sym in sorted(need - done_syms):
+                    done_syms.add(sym)
+                    for f, ln, t in idx.decls.get(sym, []):
+                        if f not in base and tqkb.norm(t) not in seen and len(inline) < 400:
+                            seen.add(tqkb.norm(t)); inline.append((f, ln, t))
+                            new |= tqkb.symbols(t) - known
+                need |= new
+                if not new:
+                    break
+            body = FILE_LINE.sub("", text)
+            body = re.sub(r"\(note\s+([^)\s]+)\s*\)", lambda m: f"(note {m.group(1)}-{var})", body, count=1)
+            head = [f";; {var} version of {tq}",
+                    f";; generated by tq_batch.py --make-variants from run {entry['run']} ({r['backend']}'s proof)",
+                    ";; Knowledge base: " + ("every ontology of config.xml and the TQ's own files" if var == "all"
+                                            else " + ".join(os.path.basename(f) for f in base)), ""]
+            head += [f'(file "{f}")' for f in base] + [""]      # Sigma-rs's parser needs a path quoted
+            if inline:
+                head += [f";; {len(inline)} axioms from files this version does not load, written in:"]
+                for f, ln, t in inline:
+                    head += [f"; {os.path.basename(f)}:{ln}", t]
+                head.append("")
+            dest = os.path.join(out_dir, var, f"{r['source']}__{name}.kif.tq")
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "w") as fh:
+                fh.write("\n".join(head) + "\n" + body)
+            entry["inlined"][var] = len(inline)
+            written += 1
+        manifest.append(entry)
+    with open(os.path.join(out_dir, "manifest.json"), "w") as fh:
+        json.dump(manifest, fh, indent=1)
+    log(f"variants: {len(manifest)} TQs, {written} files in {out_dir}")
+    return manifest
+
+
+# ------------------------------------------------------------------ TPTP archive
+
+FORM_CHAR = {"fof": "+", "tff": "_", "thf": "^", "cnf": "-"}
+TYPE_SYM = re.compile(r"^\s*(?:tff|thf)\(\s*[\w']+\s*,\s*type\s*,\s*([\w']+)\s*:")
+TPTP_WORD = re.compile(r"[A-Za-z_$][\w$']*")
+
+
+def _body(line):
+    """A TPTP formula without its name."""
+    return re.sub(r"^(\w+)\(\s*[\w']+\s*,", r"\1(_,", line.strip())
+
+
+def _stem(path):
+    """An axiom file's name for an ontology file: its name, prefixed by its
+    project's directory when that is not SUMO's (several projects have a
+    background.kif)."""
+    base = os.path.basename(path).rsplit(".", 1)[0]
+    parent = os.path.basename(os.path.dirname(path))
+    if parent not in ("sumo", "development", "KBs"):
+        base = parent + "_" + base
+    return re.sub(r"\W", "_", base)
+
+
+class Archive:
+    """TQs as TPTP problems in the layout of the TPTP library:
+
+      DIR/Problems/SOURCE/NAME<f>1.p   the whole knowledge base, by include()s of
+                                       shared axiom files, plus the TQ's own
+                                       assertions and its conjecture
+      DIR/Problems/SOURCE/NAME<f>2.p   self-contained: the axioms Sigma-rs's SInE
+                                       selected, as provers are given them
+      DIR/Axioms/STEM<f>N.ax           one file per ontology file (STEM), one for
+                                       the axioms Sigma-rs derives itself
+                                       (SUMO_derived) and, for tff/thf, one of type
+                                       declarations (SUMO_types); N is a version,
+                                       a new one only when the content differs
+
+    <f> is TPTP's form character: + fof, _ tff, ^ thf.  An axiom file is reused by
+    every problem whose formulas from that file it contains, so problems share
+    them as TPTP problems share Axioms/CSR002+0.ax."""
+
+    def __init__(self, root, sumo):
+        self.root, self.sumo = root, sumo
+        os.makedirs(os.path.join(root, "Axioms"), exist_ok=True)
+        os.makedirs(os.path.join(root, "Problems"), exist_ok=True)
+        self.index_path = os.path.join(root, "Axioms", "index.json")
+        self.index = json.load(open(self.index_path)) if os.path.exists(self.index_path) else {}
+        self.contents = {}        # axiom file name -> {formula name: line}
+        self.kbindex = {}
+        readme = os.path.join(root, "README.md")
+        if not os.path.exists(readme):
+            open(readme, "w").write("# SUMO test questions as TPTP problems\n\n```\n" +
+                                    Archive.__doc__.split("\n\n", 1)[1].strip("\n") + "\n```\n\n"
+                                    "Set `$TPTP` to this directory so `include('Axioms/...')` resolves.\n")
+
+    def _ax_contents(self, name):
+        """The formula bodies (names left out) of an axiom file."""
+        if name not in self.contents:
+            self.contents[name] = {_body(line) for line in open(os.path.join(self.root, "Axioms", name),
+                                                                errors="replace") if FORMULA.match(line)}
+        return self.contents[name]
+
+    def _axiom_file(self, bucket, lang, stem, formulas, comments, source):
+        """(name, extras): an axiom file to include for these formulas, and those
+        of them it lacks (they go into the problem itself).  An existing version
+        is reused when it lacks at most a few of these (a translation can add a
+        formula for one problem); its formulas this problem lacks are harmless,
+        being the KB's own.  Formulas are compared without their names, which
+        Sigma-rs numbers per knowledge base.  Otherwise a new version is written."""
+        key = f"{bucket}|{lang}"
+        best = None
+        for name in self.index.get(key, []):
+            have = self._ax_contents(name)
+            extras = [n for n, l in formulas.items() if _body(l) not in have]
+            if len(extras) <= max(20, len(formulas) // 50) and (best is None or len(extras) < len(best[1])):
+                best = (name, extras)
+        if best:
+            return best
+        taken = {n for names in self.index.values() for n in names}
+        n = 0
+        while f"{stem}{FORM_CHAR[lang]}{n}.ax" in taken:
+            n += 1
+        name = f"{stem}{FORM_CHAR[lang]}{n}.ax"
+        with open(os.path.join(self.root, "Axioms", name), "w") as fh:
+            fh.write(f"%------------------------------------------------------------------------------\n"
+                     f"% File     : {name}\n% Domain   : SUMO\n% Axioms   : {source}\n"
+                     f"% Version  : {n}\n% Formulas : {len(formulas)}\n"
+                     f"% Comments : written by tq_batch.py --archive from Sigma-rs's {lang} translation\n"
+                     f"%------------------------------------------------------------------------------\n")
+            for nm, line in formulas.items():
+                if comments.get(nm):
+                    fh.write(f"% {comments[nm]}\n")
+                fh.write(line + "\n")
+        self.index.setdefault(key, []).append(name)
+        self.contents[name] = {_body(l) for l in formulas.values()}
+        with open(self.index_path, "w") as fh:
+            json.dump(self.index, fh, indent=1)
+        return name, []
+
+    def _collides(self, includes, own):
+        """Would these axiom files and problem formulas give one name to two
+        different formulas?"""
+        seen = {}
+        for name in includes:
+            for line in open(os.path.join(self.root, "Axioms", name), errors="replace"):
+                m = FORMULA.match(line)
+                if m and seen.setdefault(m.group(2), _body(line)) != _body(line):
+                    return True
+        return any(seen.setdefault(n, _body(l)) != _body(l) for n, l in own.items())
+
+    def add(self, source, tq, meta, db, files, lang, sine_tptp=None):
+        name = os.path.basename(tq)[:-len(".kif.tq")]
+        fc = FORM_CHAR.get(lang, "+")
+        pdir = os.path.join(self.root, "Problems", source)
+        os.makedirs(pdir, exist_ok=True)
+        work = tempfile.mkdtemp(prefix="tqb-arch-")
+        try:
+            full = os.path.join(work, "full.p")
+            ok, msg = export_tptp(self.sumo, db, tq, lang, full, full_kb=True)
+            if not ok:
+                raise RuntimeError("full-KB translation failed: " + msg[-300:])
+            key = tqkb.files_key(files)
+            if key not in self.kbindex:
+                self.kbindex = {key: tqkb.KBIndex(files)}       # keep one: they are large
+            idx = self.kbindex[key]
+            own = tq_assertions(tq)
+            buckets, problem, comments, types = {}, [], {}, []
+            kif = None
+            for line in open(full, errors="replace"):
+                if line.startswith("% ("):
+                    kif = line[2:].strip(); continue
+                m = FORMULA.match(line)
+                if not m:
+                    continue
+                fname, role, text = m.group(2), m.group(3), line.rstrip("\n")
+                comments[fname] = kif
+                if role == "type":
+                    types.append((fname, text))
+                elif role == "conjecture" or (kif and norm_kif(kif) in own):
+                    problem.append(fname)
+                else:
+                    home = idx.home.get(tqkb.norm(kif)) if kif else None
+                    buckets.setdefault(home[0] if home else "derived", {})[fname] = text
+                kif = None
+            lines_by_name = {}
+            for line in open(full, errors="replace"):
+                m = FORMULA.match(line)
+                if m:
+                    lines_by_name[m.group(2)] = line.rstrip("\n")
+            includes = []
+            if types:
+                used = set()
+                for b in buckets.values():
+                    for t in b.values():
+                        used.update(TPTP_WORD.findall(t))
+                shared = {n: t for n, t in types if (TYPE_SYM.match(t) or [None, None])[1] in used}
+                problem = [n for n, _ in types if n not in shared] + problem
+                if shared:
+                    nm, extra = self._axiom_file("types:" + key, lang, "SUMO_types", shared, {},
+                                                 "type declarations of the knowledge base's symbols")
+                    includes.append(nm)
+                    problem = extra + problem
+            extras = []
+            for f in files:
+                if f in buckets:
+                    nm, extra = self._axiom_file(f, lang, _stem(f), buckets[f], comments, f)
+                    includes.append(nm); extras += extra
+            if "derived" in buckets:
+                nm, extra = self._axiom_file("derived:" + key, lang, "SUMO_derived", buckets["derived"],
+                                             comments, "axioms Sigma-rs derives from the knowledge base "
+                                             "(relation properties, row-variable expansions, ...)")
+                includes.append(nm); extras += extra
+            # Type declarations first, then the formulas the axiom files lack,
+            # then the TQ's own assertions and the conjecture.
+            decls = [n for n, _ in types if n in set(problem)]
+            rest = [n for n in problem if n not in set(decls)]
+            problem = decls + extras + rest
+            status = "Theorem" if (meta.get("answer") or "yes") == "yes" else "Unknown"
+            english = [l[2:].strip() for l in open(tq, errors="replace") if l.startswith(";;")][:12]
+
+            def header(fname, what):
+                h = ["%------------------------------------------------------------------------------",
+                     f"% File     : {fname}", f"% Domain   : {source}", f"% Problem  : {name}",
+                     f"% Version  : {what}"]
+                h += [f"% English  : {e}" for e in english] or ["% English  :"]
+                h += [f"% Source   : {tq}", f"% Status   : {status}"]
+                if status != "Theorem":
+                    h.append("% Comments : the test question's expected answer is no (not provable)")
+                h.append("%------------------------------------------------------------------------------")
+                return h
+
+            p1 = f"{name}{fc}1.p"
+            if self._collides(includes, {n: lines_by_name[n] for n in problem}):
+                # Two pieces would give one name to different formulas: write
+                # the whole problem out instead of including shared files.
+                includes = []
+                problem = list(lines_by_name)
+            out = header(p1, "the whole knowledge base, by include()s of its axiom files" if includes
+                         else "the whole knowledge base, self-contained (shared axiom files would clash)")
+            out += [f"include('Axioms/{i}')." for i in includes] + ["%" + "-" * 78]
+            for n in problem:
+                if comments.get(n):
+                    out.append(f"% {comments[n]}")
+                out.append(lines_by_name[n])
+            out.append("%" + "-" * 78)
+            open(os.path.join(pdir, p1), "w").write("\n".join(out) + "\n")
+            sine = sine_tptp
+            if not sine:
+                sine = os.path.join(work, "sine.p")
+                ok, msg = export_tptp(self.sumo, db, tq, lang, sine)
+                if not ok:
+                    raise RuntimeError("SInE translation failed: " + msg[-300:])
+            p2 = f"{name}{fc}2.p"
+            body = open(sine, errors="replace").read()
+            open(os.path.join(pdir, p2), "w").write(
+                "\n".join(header(p2, "self-contained: the axioms Sigma-rs's SInE selected")) + "\n" + body)
+            return p1, p2
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 # ------------------------------------------------------------------ main
+
+def archive_only(args, sources, source_for, kb_files, cache):
+    """--archive without --budget: write TQs to the archive without proving them."""
+    archive = Archive(expand(args.archive), args.sumo)
+    items = []
+    if args.archive_from:
+        for d in args.archive_from:
+            for l in open(os.path.join(expand(d), "results.jsonl")):
+                r = json.loads(l)
+                items.append((r["source"], r["tq"]))
+        items = list(dict.fromkeys(items))
+    else:
+        items = [(s.label(t), t) for s in sources for t in s.tqs]
+    seen, n, failed = set(), 0, 0
+    for label, tq in items:
+        if args.archive_limit and n >= args.archive_limit:
+            break
+        if not os.path.exists(tq):
+            continue
+        digest = hashlib.sha1(open(tq, "rb").read()).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        meta = tq_meta(tq)
+        files, why = kb_files(tq, meta, source_for(label, tq))
+        if files is None:
+            log(f"skip {tq}: {why}"); continue
+        db, err = cache.get(files)
+        if db is None:
+            log(f"skip {tq}: the knowledge base did not load"); continue
+        lang = "tff" if (meta["lang"] or "").lower() in ("tff", "thf") else args.lang
+        try:
+            p1, _ = archive.add(label, tq, meta, db, files, lang)
+            n += 1
+            log(f"[{n}] {label}/{p1}")
+        except Exception as e:
+            failed += 1
+            log(f"  archive: {tq}: {e}")
+    log(f"archived {n} TQs ({failed} failed) in {archive.root}")
+    return 0 if n else 1
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
@@ -1122,11 +1698,27 @@ def main():
     ap.add_argument("--add-from", metavar="RUN_DIR", action="append", default=[],
                     help="with --report: first add the results of RUN_DIR's TQs that the report "
                          "lacks (repeatable)")
+    ap.add_argument("--selection", choices=("sigma", "prover"), default="sigma",
+                    help="who selects the axioms: 'sigma' (default; Sigma-rs's SInE) or 'prover' "
+                         "(Sigma-rs sends the whole KB, --full-kb, and each prover that can selects "
+                         "its own: Vampire's portfolio, E's --auto, Leo-III's relevance filter)")
+    ap.add_argument("--archive", metavar="DIR",
+                    help="also write each TQ to DIR as TPTP problems with shared axiom files "
+                         "(like the TPTP library).  Without --budget, archive the TQs of the "
+                         "sources (or of --archive-from runs) without proving them, and exit")
+    ap.add_argument("--archive-from", metavar="RUN_DIR", action="append", default=[],
+                    help="with --archive and no --budget: archive the TQs of these runs")
+    ap.add_argument("--archive-limit", type=int, help="with --archive and no --budget: at most N TQs")
+    ap.add_argument("--make-variants", metavar="RUN_DIR", nargs="*",
+                    help="write Merge-only, Merge+MILO and all-ontologies versions of every TQ "
+                         "proved in these runs (default: every run in --out) to --variants-dir, "
+                         "and exit")
+    ap.add_argument("--variants-dir", default=os.path.join(HERE, "variants"))
     ap.add_argument("--out", default=os.path.join(HERE, "runs"))
     args = ap.parse_args()
     if args.report:
         sys.exit(rewrite_report(expand(args.report), [expand(d) for d in args.add_from]))
-    if args.budget is None and not args.list:
+    if args.budget is None and not args.list and args.make_variants is None and not args.archive:
         ap.error("--budget is required")
 
     kbpath = [expand(d) for d in args.kb_path.split(":")] if args.kb_path else [
@@ -1135,6 +1727,39 @@ def main():
     sources = read_sources(args.sources)
     for s in sources:
         s.scan()
+    config_files = None
+    cache = KBCache(args.sumo, os.path.join(HERE, "cache"))
+
+    def kb_files(tq, meta, src):
+        """The knowledge-base files for a TQ, or (None, why)."""
+        nonlocal config_files
+        if meta["files"]:
+            files, missing = resolve_files(tq, meta["files"], src, kbpath)
+            return (list(dict.fromkeys(files)), None) if files else (None, f"(file {missing}) not found")
+        if src.opts.get("default_kb") == "config":
+            if config_files is None:
+                config_files = config_kb_files(args.config, args.kbdir)
+            return config_files, None
+        names = src.opts.get("default_kb", "Merge.kif,Mid-level-ontology.kif").split(",")
+        files, missing = resolve_files(tq, names, src, kbpath)
+        return (files, None) if files else (None, f"default_kb file {missing} not found")
+
+    by_name = {s.name: s for s in sources}
+
+    def source_for(label, tq):
+        """The Source a run's row came from (a grouped one by its NAME-SUBDIR label)."""
+        src = by_name.get(label) or by_name.get(re.sub(r"-[^-]+$", "", label))
+        return src or Source(label, os.path.dirname(tq), {})
+
+    if args.make_variants is not None:
+        runs = [expand(d) for d in args.make_variants] or sorted(
+            glob.glob(os.path.join(expand(args.out), "2*")))
+        cf = config_kb_files(args.config, args.kbdir)
+        make_variants(runs, expand(args.variants_dir),
+                      lambda tq, label: kb_files(tq, tq_meta(tq), source_for(label, tq)), args.kbdir, cf)
+        sys.exit(0)
+    if args.archive and args.budget is None:
+        sys.exit(archive_only(args, sources, source_for, kb_files, cache))
     if args.list or not any(s.tqs for s in sources):
         for s in sources:
             print(f"{s.name:12} {len(s.tqs):5} TQs  {s.dir}")
@@ -1156,17 +1781,21 @@ def main():
     log(f"budget {fmt_dur(args.budget)}: started {datetime.datetime.now():%H:%M}, will stop by "
         f"{datetime.datetime.fromtimestamp(start + args.budget):%H:%M} (seed {seed})")
     tools = {"cvc5": find_cvc5(args.cvc5_dir), "iprover": find_iprover(args.iprover),
-             "leo3": find_leo3(args.leo3), "eprover": eprover}
-    provers = available_provers(args.sumo, eprover, args.provers.split(","), tools["cvc5"],
+             "leo3": find_leo3(args.leo3), "eprover": eprover, "selection": args.selection}
+    wanted = args.provers.split(",")
+    if args.selection == "prover" and "subprocess" not in wanted and shutil.which("vampire"):
+        # Embedded Vampire runs with SInE off inside Sigma-rs; standalone
+        # Vampire's portfolio is the Vampire that selects its own axioms.
+        wanted.append("subprocess")
+    provers = available_provers(args.sumo, eprover, wanted, tools["cvc5"],
                                 tools["iprover"], tools["leo3"])
+    log(f"axiom selection: {SELECTION_TEXT[args.selection]}")
     if not provers:
         sys.exit("no provers available")
     log(f"provers: {', '.join(provers)}; sources: " +
         ", ".join(f"{s.name} ({len(s.tqs)})" for s in sources))
     log(f"results in {run_dir}")
 
-    cache = KBCache(args.sumo, os.path.join(HERE, "cache"))
-    config_files = None
     rows, done, reason, status = [], set(), "the time budget was spent", 0
     misses = 0
     seen_text = set()
@@ -1176,17 +1805,22 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
 
+    archive = Archive(expand(args.archive), args.sumo) if args.archive else None
+    pending = []          # siblings of a grouped TQ, run right after it
     try:
         while True:
             if stop["flag"]:
                 reason = "interrupted"; break
             if len(done) >= total:
                 reason = "every TQ was run once"; break
-            src = rng.choices(sources, weights=[s.weight for s in sources])[0]
-            if all(t in done for t in src.tqs):
-                sources = [s for s in sources if s is not src]
-                continue
-            tq = src.next_tq(rng)
+            if pending:
+                src, tq = pending.pop(0)
+            else:
+                src = rng.choices(sources, weights=[s.weight for s in sources])[0]
+                if all(t in done for t in src.tqs):
+                    sources = [s for s in sources if s is not src]
+                    continue
+                tq = src.next_tq(rng)
             if tq in done:
                 continue
             digest = hashlib.sha1(open(tq, "rb").read()).hexdigest()
@@ -1209,59 +1843,62 @@ def main():
             misses = 0
             done.add(tq)
             seen_text.add(digest)
-            if meta["files"]:
-                files, missing = resolve_files(tq, meta["files"], src, kbpath)
-                if files is None:
-                    log(f"skip {tq}: (file {missing}) not found")
-                    continue
-            elif src.opts.get("default_kb") == "config":
-                if config_files is None:
-                    config_files = config_kb_files(args.config, args.kbdir)
-                files = config_files
-            else:
-                names = src.opts.get("default_kb", "Merge.kif,Mid-level-ontology.kif").split(",")
-                files, missing = resolve_files(tq, names, src, kbpath)
-                if files is None:
-                    log(f"skip {tq}: default_kb file {missing} not found")
-                    continue
+            if src.grouped:
+                pending += [(src, t) for t in src.siblings(tq) if t not in done]
+            files, why = kb_files(tq, meta, src)
+            if files is None:
+                log(f"skip {tq}: {why}")
+                continue
             db, err = cache.get(files)
             if db is None:
                 log(f"skip {tq}: the knowledge base did not load:\n{err}")
                 continue
+            kb = tqkb.kb_stats(files, cache.dir)
+            label = src.label(tq)
             name = os.path.basename(tq).replace(".kif.tq", "")
-            log(f"[{len(seen_text)}] {src.name}/{name} (limit {limit:.0f}s, {fmt_dur(time.time() - start)} used)")
+            log(f"[{len(seen_text)}] {label}/{name} (limit {limit:.0f}s, {fmt_dur(time.time() - start)} used)")
             results = {}
             threads = []
             work = tempfile.mkdtemp(prefix="tqb-tptp-")
             tptp = os.path.join(work, name + ".p")
             ext = [b for b in provers if b in EXTERNAL]
+            lang = "tff" if (meta["lang"] or "").lower() in ("tff", "thf") else args.lang
+            problem_axioms = None
             if ext:
-                lang = "tff" if (meta["lang"] or "").lower() in ("tff", "thf") else args.lang
-                ok, msg = export_tptp(args.sumo, db, tq, lang, tptp)
-                if not ok:
+                ok, msg = export_tptp(args.sumo, db, tq, lang, tptp, full_kb=args.selection == "prover")
+                if ok:
+                    problem_axioms = sum(1 for f in tptp_formulas(tptp) if f[1] not in ("type", "conjecture"))
+                else:
                     for b in ext:
-                        lp = os.path.join(run_dir, "logs", f"{src.name}__{name}.{b}.log")
+                        lp = os.path.join(run_dir, "logs", f"{label}__{name}.{b}.log")
                         open(lp, "w").write(f"# TPTP export failed\n{msg}\n")
                         results[b] = {"status": "Error", "seconds": 0.0, "proof": False,
                                       "cmd": msg, "log": lp}
                     ext = []
             for b in provers:
-                lp = os.path.join(run_dir, "logs", f"{src.name}__{name}.{b}.log")
+                lp = os.path.join(run_dir, "logs", f"{label}__{name}.{b}.log")
                 if b in EXTERNAL:
                     if b not in ext:
                         continue
                     job = lambda b=b, lp=lp: results.__setitem__(b, run_external(b, tptp, limit, lp, tools, tq))
                 else:
                     job = lambda b=b, lp=lp: results.__setitem__(
-                        b, run_prover(args.sumo, db, tq, b, eprover, args.lang, limit, lp))
+                        b, run_prover(args.sumo, db, tq, b, eprover, args.lang, limit, lp, args.selection))
                 th = threading.Thread(target=job)
                 th.start(); threads.append(th)
             for th in threads:
                 th.join()
+            if archive:
+                try:
+                    archive.add(label, tq, meta, db, files, lang,
+                                tptp if ext and args.selection == "sigma" else None)
+                except Exception as e:        # an archive failure must not stop the run
+                    log(f"  archive: {name}: {e}")
             contra = None
             query = tq_query(tq)
             for b in provers:
-                r = dict(results[b], source=src.name, tq=tq, backend=b, answer=meta["answer"])
+                r = dict(results[b], source=label, tq=tq, backend=b, answer=meta["answer"],
+                         selection=args.selection, kb=kb, problem_axioms=problem_axioms)
                 r["verdict"] = verdict(r, meta["answer"])
                 r["features"] = features_of(r, query)
                 rows.append(r)
@@ -1271,7 +1908,7 @@ def main():
             log("    " + "  ".join(f"{b}={cell(results[b] | {'verdict': verdict(results[b], meta['answer'])})}"
                                     for b in provers))
             if contra and contra["backend"] in EXTERNAL and os.path.exists(tptp):
-                saved = os.path.join(run_dir, f"{src.name}__{name}.p")
+                saved = os.path.join(run_dir, f"{label}__{name}.p")
                 shutil.copy(tptp, saved)
                 contra["problem"] = saved
             shutil.rmtree(work, ignore_errors=True)
@@ -1287,7 +1924,8 @@ def main():
         write_report(run_dir, rows, provers,
                      {"stamp": stamp, "start": datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H:%M"),
                       "end": datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"),
-                      "budget": args.budget, "used": end - start, "reason": reason})
+                      "budget": args.budget, "used": end - start, "reason": reason,
+                      "selection": args.selection})
         jsonl.close()
         log(f"done: {reason}; {len({r['tq'] for r in rows})} TQs; report {os.path.join(run_dir, 'report.md')}")
     sys.exit(status)

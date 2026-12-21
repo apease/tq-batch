@@ -4,6 +4,8 @@ Started 2026-12-16 13:40, finished 2026-12-16 14:09; budget 30m00s, used 29m32s.
 
 Stopped because: the time budget was spent (29m32s used).
 
+Axiom selection: Sigma-rs's SInE selects the axioms; every prover gets that selection.
+
 ## Summary
 
 | prover | runs | agree with expected answer | proved | proved, unverified | not proved | wrong verdict | KB contradictions | TQ contradictions |
@@ -59,6 +61,59 @@ Over each prover's own readable proofs: how many, their median steps and symbols
 | cvc5 | 29 | - | 9 | 0 | 4 | 2 | 19 |
 | iProver | 29 | 18 | 9 | 0 | 2 | 1 | 17 |
 | Leo-III | 3 | 8 | 1 | 0 | 2 | 1 | 3 |
+
+### By knowledge-base size
+
+Every TQ runs against the knowledge base its `(file F)` lines (or its source's default) name.  Formulas are the KB's top-level SUO-KIF statements; symbols are its distinct relations, functions and constants.
+
+| KB formulas | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1001–10000 | 3 | 3 | 1 | 3 | 1 | 3 | 1 |
+| 10001–20000 | 38 | 25 | 25 | 17 | 26 | 24 | 25 |
+| 20001–50000 | 4 | 4 | 4 | 3 | 4 | 4 | 4 |
+
+| KB symbols | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 501–2000 | 3 | 3 | 1 | 3 | 1 | 3 | 1 |
+| 2001–5000 | 42 | 29 | 29 | 20 | 30 | 28 | 29 |
+
+Each knowledge base, sorted by formulas:
+
+| knowledge base | formulas | symbols | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ROE_Master.kif + ROE_Supplementary.kif + ROE_Series.kif | 2100 | 571 | 3 | 3 | 1 | 3 | 1 | 3 | 1 |
+| Merge + MILO | 15910 | 3753 | 8 | 7 | 7 | 8 | 6 | 7 | 7 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 2 more | 16311 | 3773 | 6 | 3 | 3 | 1 | 4 | 3 | 3 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 3 more | 16418 | 3789 | 8 | 0 | 0 | 1 | 1 | 0 | 0 |
+| Merge + MILO + Food.kif | 17230 | 4135 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Transportation.kif | 17386 | 4174 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Transportation.kif + background.kif | 17408 | 4174 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Media.kif + temporal-structural.kif + 4 more | 17515 | 4387 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + Objects.kif + Food.kif + proposed_sumo_additions.kif | 17652 | 4174 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + winograd_terms.kif + background.kif | 18956 | 4226 | 10 | 10 | 10 | 3 | 10 | 9 | 10 |
+| Merge + MILO + QoSontology.kif + winograd_terms.kif + background.kif | 19803 | 4466 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + FinancialOntology.kif + winograd_terms.kif + background.kif | 20209 | 4567 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Weather.kif + 2 more | 20352 | 4528 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Merge + MILO + emotion.kif + FinancialOntology.kif + 2 more | 21248 | 4762 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+
+Sorted by symbols:
+
+| knowledge base | symbols | formulas | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ROE_Master.kif + ROE_Supplementary.kif + ROE_Series.kif | 571 | 2100 | 3 | 3 | 1 | 3 | 1 | 3 | 1 |
+| Merge + MILO | 3753 | 15910 | 8 | 7 | 7 | 8 | 6 | 7 | 7 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 2 more | 3773 | 16311 | 6 | 3 | 3 | 1 | 4 | 3 | 3 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 3 more | 3789 | 16418 | 8 | 0 | 0 | 1 | 1 | 0 | 0 |
+| Merge + MILO + Food.kif | 4135 | 17230 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Transportation.kif | 4174 | 17386 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Transportation.kif + background.kif | 4174 | 17408 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Food.kif + proposed_sumo_additions.kif | 4174 | 17652 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + winograd_terms.kif + background.kif | 4226 | 18956 | 10 | 10 | 10 | 3 | 10 | 9 | 10 |
+| Merge + MILO + Media.kif + temporal-structural.kif + 4 more | 4387 | 17515 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + QoSontology.kif + winograd_terms.kif + background.kif | 4466 | 19803 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Weather.kif + 2 more | 4528 | 20352 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Merge + MILO + FinancialOntology.kif + winograd_terms.kif + background.kif | 4567 | 20209 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + emotion.kif + FinancialOntology.kif + 2 more | 4762 | 21248 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
 
 ## Every TQ
 

@@ -4,6 +4,8 @@ Started 2026-12-14 22:01, finished 2026-12-15 04:45; budget 6h45m, used 6h44m.  
 
 Stopped because: the time budget was spent (6h44m used).
 
+Axiom selection: Sigma-rs's SInE selects the axioms; every prover gets that selection.
+
 ## Summary
 
 | prover | runs | agree with expected answer | proved | proved, unverified | not proved | wrong verdict | KB contradictions | TQ contradictions |
@@ -65,6 +67,142 @@ Over each prover's own readable proofs: how many, their median steps and symbols
 | cvc5 | 371 | - | 8 | 2 | 53 | 34 | 229 |
 | iProver | 382 | 17 | 8 | 0 | 13 | 6 | 217 |
 | Leo-III | 5 | 4 | 1 | 0 | 5 | 3 | 5 |
+
+### By knowledge-base size
+
+Every TQ runs against the knowledge base its `(file F)` lines (or its source's default) name.  Formulas are the KB's top-level SUO-KIF statements; symbols are its distinct relations, functions and constants.
+
+| KB formulas | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1–1000 | 56 | 44 | 3 | 32 | 3 | 20 | 3 |
+| 1001–10000 | 82 | 65 | 36 | 67 | 36 | 65 | 36 |
+| 10001–20000 | 504 | 288 | 280 | 177 | 320 | 283 | 282 |
+| 20001–50000 | 32 | 32 | 32 | 11 | 32 | 32 | 32 |
+| > 50000 | 47 | 35 | 24 | 38 | 24 | 27 | 27 |
+
+| KB symbols | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1–500 | 56 | 44 | 3 | 32 | 3 | 20 | 3 |
+| 501–2000 | 82 | 65 | 36 | 67 | 36 | 65 | 36 |
+| 2001–5000 | 533 | 317 | 309 | 188 | 349 | 312 | 311 |
+| 5001–10000 | 3 | 3 | 3 | 0 | 3 | 3 | 3 |
+| > 10000 | 47 | 35 | 24 | 38 | 24 | 27 | 27 |
+
+Each knowledge base, sorted by formulas:
+
+| knowledge base | formulas | symbols | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| NetworkZones.kif | 5 | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| RepairInZone.kif | 9 | 15 | 3 | 2 | 0 | 2 | 0 | 2 | 0 |
+| ZoneRepairPolicy.kif | 15 | 16 | 2 | 1 | 0 | 0 | 0 | 1 | 0 |
+| NetworkRelations.kif | 23 | 15 | 5 | 3 | 0 | 3 | 0 | 3 | 0 |
+| tinySUMO.kif + tinyHOL.kif | 374 | 155 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| COLREG.kif | 616 | 202 | 42 | 38 | 3 | 27 | 3 | 14 | 3 |
+| COLREG.kif + modals.kif | 678 | 237 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Transportation.kif | 1476 | 761 | 1 | 1 | 0 | 1 | 0 | 1 | 0 |
+| ROE_Master.kif + ROE_Supplementary.kif + ROE_Series.kif | 2100 | 571 | 81 | 64 | 36 | 66 | 36 | 64 | 36 |
+| Merge + MILO | 15910 | 3753 | 65 | 57 | 57 | 50 | 56 | 57 | 57 |
+| Merge + MILO + background.kif | 15932 | 3753 | 14 | 14 | 14 | 13 | 14 | 14 | 14 |
+| Merge + MILO + proposed_sumo_additions.kif | 16089 | 3756 | 6 | 6 | 5 | 4 | 6 | 6 | 5 |
+| Merge + MILO + Objects.kif | 16153 | 3790 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + background.kif | 16175 | 3790 | 4 | 3 | 3 | 3 | 3 | 3 | 3 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 2 more | 16311 | 3773 | 137 | 14 | 13 | 11 | 31 | 13 | 13 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 3 more | 16418 | 3789 | 81 | 3 | 0 | 10 | 18 | 0 | 0 |
+| Merge + MILO + Food.kif | 17230 | 4135 | 6 | 6 | 6 | 5 | 6 | 6 | 6 |
+| Merge + MILO + Transportation.kif | 17386 | 4174 | 3 | 3 | 3 | 2 | 3 | 3 | 3 |
+| Merge + MILO + Transportation.kif + background.kif | 17408 | 4174 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |
+| Merge + MILO + Food.kif + proposed_sumo_additions.kif | 17409 | 4137 | 3 | 3 | 2 | 2 | 3 | 3 | 3 |
+| Merge + MILO + Objects.kif + Food.kif | 17473 | 4172 | 2 | 2 | 2 | 1 | 2 | 2 | 2 |
+| Merge + MILO + Objects.kif + Food.kif + background.kif | 17495 | 4172 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Media.kif + temporal-structural.kif + 4 more | 17515 | 4387 | 4 | 0 | 0 | 1 | 1 | 0 | 0 |
+| Merge + MILO + Objects.kif + Food.kif + proposed_sumo_additions.kif | 17652 | 4174 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Economy.kif | 18374 | 4765 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + Geography.kif | 18900 | 4499 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |
+| Merge + MILO + Geography.kif + background.kif | 18922 | 4499 | 2 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + winograd_terms.kif + background.kif | 18956 | 4226 | 124 | 124 | 122 | 44 | 124 | 123 | 123 |
+| Merge + MILO + Law.kif + winograd_terms.kif + background.kif | 19112 | 4244 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Merge + MILO + Objects.kif + Geography.kif | 19143 | 4534 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Geography.kif + background.kif | 19165 | 4534 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + winograd_terms.kif + background.kif | 19199 | 4263 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Merge + MILO + Sports.kif + winograd_terms.kif + background.kif | 19471 | 4402 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| Merge + MILO + HouseholdAppliances.kif + winograd_terms.kif + background.kif | 19574 | 4353 | 3 | 3 | 3 | 0 | 3 | 3 | 3 |
+| Merge + MILO + MilitaryProcesses.kif + winograd_terms.kif + background.kif | 19587 | 4381 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + QoSontology.kif + winograd_terms.kif + background.kif | 19803 | 4466 | 20 | 20 | 20 | 8 | 20 | 20 | 20 |
+| Merge + MILO + emotion.kif + winograd_terms.kif + background.kif | 19995 | 4421 | 10 | 10 | 10 | 6 | 10 | 10 | 10 |
+| Merge + MILO + Weather.kif + winograd_terms.kif + background.kif | 20109 | 4493 | 4 | 4 | 4 | 0 | 4 | 4 | 4 |
+| Merge + MILO + FinancialOntology.kif + winograd_terms.kif + background.kif | 20209 | 4567 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| Merge + MILO + Food.kif + winograd_terms.kif + background.kif | 20276 | 4598 | 7 | 7 | 7 | 3 | 7 | 7 | 7 |
+| Merge + MILO + Objects.kif + Weather.kif + 2 more | 20352 | 4528 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Geography.kif + Transportation.kif + background.kif | 20398 | 4904 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Transportation.kif + winograd_terms.kif + background.kif | 20432 | 4644 | 6 | 6 | 6 | 3 | 6 | 6 | 6 |
+| Merge + MILO + emotion.kif + MilitaryProcesses.kif + 2 more | 20626 | 4576 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + emotion.kif + QoSontology.kif + 2 more | 20842 | 4661 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Food.kif + HouseholdAppliances.kif + 2 more | 20894 | 4722 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + ComputingBrands.kif + winograd_terms.kif + background.kif | 21082 | 4560 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + QoSontology.kif + Food.kif + 2 more | 21123 | 4838 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + emotion.kif + FinancialOntology.kif + 2 more | 21248 | 4762 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + QoSontology.kif + Transportation.kif + 2 more | 21279 | 4884 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| Merge + MILO + Economy.kif + winograd_terms.kif + background.kif | 21420 | 5232 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + Food.kif + Economy.kif + 2 more | 22740 | 5562 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| all SUMO ontologies (56 files) | 148851 | 26049 | 47 | 35 | 24 | 38 | 24 | 27 | 27 |
+
+Sorted by symbols:
+
+| knowledge base | symbols | formulas | TQs | Vampire (embedded) | E | SUPr | cvc5 | iProver | Leo-III |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| NetworkZones.kif | 9 | 5 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| RepairInZone.kif | 15 | 9 | 3 | 2 | 0 | 2 | 0 | 2 | 0 |
+| NetworkRelations.kif | 15 | 23 | 5 | 3 | 0 | 3 | 0 | 3 | 0 |
+| ZoneRepairPolicy.kif | 16 | 15 | 2 | 1 | 0 | 0 | 0 | 1 | 0 |
+| tinySUMO.kif + tinyHOL.kif | 155 | 374 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| COLREG.kif | 202 | 616 | 42 | 38 | 3 | 27 | 3 | 14 | 3 |
+| COLREG.kif + modals.kif | 237 | 678 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| ROE_Master.kif + ROE_Supplementary.kif + ROE_Series.kif | 571 | 2100 | 81 | 64 | 36 | 66 | 36 | 64 | 36 |
+| Transportation.kif | 761 | 1476 | 1 | 1 | 0 | 1 | 0 | 1 | 0 |
+| Merge + MILO | 3753 | 15910 | 65 | 57 | 57 | 50 | 56 | 57 | 57 |
+| Merge + MILO + background.kif | 3753 | 15932 | 14 | 14 | 14 | 13 | 14 | 14 | 14 |
+| Merge + MILO + proposed_sumo_additions.kif | 3756 | 16089 | 6 | 6 | 5 | 4 | 6 | 6 | 5 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 2 more | 3773 | 16311 | 137 | 14 | 13 | 11 | 31 | 13 | 13 |
+| Merge + MILO + temporal-structural.kif + temporal-core.kif + 3 more | 3789 | 16418 | 81 | 3 | 0 | 10 | 18 | 0 | 0 |
+| Merge + MILO + Objects.kif | 3790 | 16153 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + background.kif | 3790 | 16175 | 4 | 3 | 3 | 3 | 3 | 3 | 3 |
+| Merge + MILO + Food.kif | 4135 | 17230 | 6 | 6 | 6 | 5 | 6 | 6 | 6 |
+| Merge + MILO + Food.kif + proposed_sumo_additions.kif | 4137 | 17409 | 3 | 3 | 2 | 2 | 3 | 3 | 3 |
+| Merge + MILO + Objects.kif + Food.kif | 4172 | 17473 | 2 | 2 | 2 | 1 | 2 | 2 | 2 |
+| Merge + MILO + Objects.kif + Food.kif + background.kif | 4172 | 17495 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Transportation.kif | 4174 | 17386 | 3 | 3 | 3 | 2 | 3 | 3 | 3 |
+| Merge + MILO + Transportation.kif + background.kif | 4174 | 17408 | 3 | 3 | 3 | 3 | 3 | 3 | 3 |
+| Merge + MILO + Objects.kif + Food.kif + proposed_sumo_additions.kif | 4174 | 17652 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + winograd_terms.kif + background.kif | 4226 | 18956 | 124 | 124 | 122 | 44 | 124 | 123 | 123 |
+| Merge + MILO + Law.kif + winograd_terms.kif + background.kif | 4244 | 19112 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Merge + MILO + Objects.kif + winograd_terms.kif + background.kif | 4263 | 19199 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Merge + MILO + HouseholdAppliances.kif + winograd_terms.kif + background.kif | 4353 | 19574 | 3 | 3 | 3 | 0 | 3 | 3 | 3 |
+| Merge + MILO + MilitaryProcesses.kif + winograd_terms.kif + background.kif | 4381 | 19587 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + Media.kif + temporal-structural.kif + 4 more | 4387 | 17515 | 4 | 0 | 0 | 1 | 1 | 0 | 0 |
+| Merge + MILO + Sports.kif + winograd_terms.kif + background.kif | 4402 | 19471 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| Merge + MILO + emotion.kif + winograd_terms.kif + background.kif | 4421 | 19995 | 10 | 10 | 10 | 6 | 10 | 10 | 10 |
+| Merge + MILO + QoSontology.kif + winograd_terms.kif + background.kif | 4466 | 19803 | 20 | 20 | 20 | 8 | 20 | 20 | 20 |
+| Merge + MILO + Weather.kif + winograd_terms.kif + background.kif | 4493 | 20109 | 4 | 4 | 4 | 0 | 4 | 4 | 4 |
+| Merge + MILO + Geography.kif | 4499 | 18900 | 4 | 4 | 4 | 4 | 4 | 4 | 4 |
+| Merge + MILO + Geography.kif + background.kif | 4499 | 18922 | 2 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Weather.kif + 2 more | 4528 | 20352 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Geography.kif | 4534 | 19143 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Objects.kif + Geography.kif + background.kif | 4534 | 19165 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + ComputingBrands.kif + winograd_terms.kif + background.kif | 4560 | 21082 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + FinancialOntology.kif + winograd_terms.kif + background.kif | 4567 | 20209 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| Merge + MILO + emotion.kif + MilitaryProcesses.kif + 2 more | 4576 | 20626 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Food.kif + winograd_terms.kif + background.kif | 4598 | 20276 | 7 | 7 | 7 | 3 | 7 | 7 | 7 |
+| Merge + MILO + Transportation.kif + winograd_terms.kif + background.kif | 4644 | 20432 | 6 | 6 | 6 | 3 | 6 | 6 | 6 |
+| Merge + MILO + emotion.kif + QoSontology.kif + 2 more | 4661 | 20842 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Food.kif + HouseholdAppliances.kif + 2 more | 4722 | 20894 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + emotion.kif + FinancialOntology.kif + 2 more | 4762 | 21248 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + Economy.kif | 4765 | 18374 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Merge + MILO + QoSontology.kif + Food.kif + 2 more | 4838 | 21123 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + QoSontology.kif + Transportation.kif + 2 more | 4884 | 21279 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| Merge + MILO + Geography.kif + Transportation.kif + background.kif | 4904 | 20398 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Merge + MILO + Economy.kif + winograd_terms.kif + background.kif | 5232 | 21420 | 1 | 1 | 1 | 0 | 1 | 1 | 1 |
+| Merge + MILO + Food.kif + Economy.kif + 2 more | 5562 | 22740 | 2 | 2 | 2 | 0 | 2 | 2 | 2 |
+| all SUMO ontologies (56 files) | 26049 | 148851 | 47 | 35 | 24 | 38 | 24 | 27 | 27 |
 
 ## TQs whose own assertions contradict the knowledge base
 
