@@ -8,7 +8,7 @@ publish(run_dir, ...)             the leaderboard, graphs and TPTP problems on t
 
 Standard library only, like tq_batch.py.
 """
-import html, json, math, os, re, shutil, subprocess, tempfile
+import gzip, html, json, math, os, re, shutil, subprocess, tempfile
 
 PROVED = ("Theorem", "Unsatisfiable")
 # Categorical slots in fixed order, so a prover keeps its colour across graphs
@@ -362,13 +362,15 @@ def _cell(r, expects_yes):
     return f"<td>{html.escape(short)}</td>"
 
 
-def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph_files=()):
+def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph_files=(),
+                href_root=None, suffix=""):
     """Write RUN/leaderboard.html and return its path.  linked: the problem
-    paths (relative to tptp_root) the page may link to; default all that exist."""
+    paths (relative to tptp_root) the page may link to; default all that exist.
+    Links go to href_root/PATH+suffix (default: tptp_root relative to run_dir)."""
     by = _by_tq(rows)
     e = html.escape
     tptp_root = tptp_root or os.path.join(run_dir, "tptp")
-    rel_root = os.path.relpath(tptp_root, run_dir) if os.path.isdir(tptp_root) else None
+    rel_root = href_root or (os.path.relpath(tptp_root, run_dir) if os.path.isdir(tptp_root) else None)
     sel = {"sigma": "Sigma-rs's SInE selected the axioms; every prover got that selection.",
            "prover": "Sigma-rs sent the whole knowledge base; provers that can select axioms did."}
     h = ["<!DOCTYPE html>", '<html lang="en"><head><meta charset="utf-8">',
@@ -398,11 +400,14 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
         h.append(f"<p>{e(GRAPH_NOTE)}</p>")
         for f, cap in graph_files:
             h.append(f'<div><img src="{e(f)}" alt="{e(cap)}"></div>')
+    gz_note = (" The files are gzipped: <code>gunzip</code> them after downloading, and for a KB "
+               "problem also download the axiom files it includes, from <code>tptp/Axioms/</code>."
+               if suffix == ".gz" else "")
     h += ["<h2>Every TQ</h2>",
           "<p>Each TQ links to its TPTP problems: <b>SInE</b> is exactly the problem the provers were "
           "given (Sigma-rs's SInE selection); <b>KB</b> is the whole knowledge base, by "
           "<code>include('Axioms/...')</code> (set <code>$TPTP</code> to the directory holding "
-          "<code>Axioms/</code>). A cell gives the prover's time when it proved the TQ (* = no "
+          "<code>Axioms/</code>)." + gz_note + " A cell gives the prover's time when it proved the TQ (* = no "
           "checked proof), otherwise its status.</p>",
           '<table class="key"><tr><th class="l" colspan="2">Cell key</th></tr>'
           '<tr><td class="ok">2.3</td><td class="l">proved, with a proof checked to use the '
@@ -424,12 +429,12 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
           + "</tr>"]
     for (src, tq), v in sorted(by.items()):
         name = os.path.basename(tq)[:-len(".kif.tq")]
-        files = tptp_files(tptp_root, src, tq) if rel_root else {}
+        files = tptp_files(tptp_root, src, tq) if os.path.isdir(tptp_root) else {}
         links = []
         for ver, label in (("2", "SInE"), ("1", "KB")):
             p = files.get(ver)
             if p and (linked is None or p in linked):
-                links.append(f'<a href="{e(rel_root + "/" + p)}">{label}</a>')
+                links.append(f'<a href="{e(rel_root + "/" + p + suffix)}">{label}</a>')
         any_r = next(iter(v.values()))
         kbf = next((r["kb"]["formulas"] for r in v.values() if r.get("kb")), None)
         pax = any_r.get("problem_axioms")
@@ -492,11 +497,21 @@ def disk_usage(owner, repo):
         return None
 
 
-def choose_files(tptp_root, by, cap):
-    """The archive files to publish within cap bytes: every TQ's SInE problem
-    first (what the provers were given), then whole-KB problems with the axiom
-    files they include, while they fit.  Returns ({rel path}, bytes, note)."""
+def copy_gzipped(tptp_root, by, cap, dest):
+    """Gzip the archive files to publish into dest, within cap bytes compressed:
+    every TQ's SInE problem first (what the provers were given), then whole-KB
+    problems with the axiom files they include, while they fit.  Returns
+    ({rel path of the uncompressed file}, bytes written, note)."""
     chosen, used, dropped = set(), 0, {"1": 0, "2": 0}
+
+    def put(rel):
+        out = os.path.join(dest, rel + ".gz")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(os.path.join(tptp_root, rel), "rb") as src, open(out, "wb") as raw, \
+                gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as gz:
+            shutil.copyfileobj(src, gz)
+        return os.path.getsize(out)
+
     probs = [tptp_files(tptp_root, s, tq) for s, tq in sorted(by)]
     for ver in ("2", "1"):
         for files in probs:
@@ -507,11 +522,14 @@ def choose_files(tptp_root, by, cap):
             if ver == "1":
                 body = open(os.path.join(tptp_root, rel), errors="replace").read()
                 need += [f"Axioms/{a}" for a in re.findall(r"include\('Axioms/([^']+)'\)", body)]
-            extra = sum(os.path.getsize(os.path.join(tptp_root, p)) for p in need if p not in chosen)
+            new = [p for p in need if p not in chosen]
+            extra = sum(put(p) for p in new)
             if used + extra > cap:
+                for p in new:
+                    os.remove(os.path.join(dest, p + ".gz"))
                 dropped[ver] += 1
                 continue
-            chosen.update(need)
+            chosen.update(new)
             used += extra
     note = ""
     if dropped["2"] or dropped["1"]:
@@ -537,15 +555,13 @@ def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_
     try:
         graph_files = graphs(site, rows, provers)
         budget = cap - 4 * 2**20 - sum(_size(os.path.join(site, f)) for f, _ in graph_files)
-        chosen, used, note = (choose_files(tptp_root, by, budget) if os.path.isdir(tptp_root)
+        chosen, used, note = (copy_gzipped(tptp_root, by, budget, os.path.join(site, "tptp"))
+                              if os.path.isdir(tptp_root)
                               else (set(), 0, "This run has no TPTP archive, so no problems are linked."))
-        for rel in chosen:
-            dst = os.path.join(site, "tptp", rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy(os.path.join(tptp_root, rel), dst)
         if os.path.exists(os.path.join(tptp_root, "README.md")):
             shutil.copy(os.path.join(tptp_root, "README.md"), os.path.join(site, "tptp", "README.md"))
-        page = leaderboard(site, rows, provers, meta, os.path.join(site, "tptp"), chosen, graph_files)
+        page = leaderboard(site, rows, provers, meta, tptp_root, chosen, graph_files,
+                           href_root="tptp", suffix=".gz")
         if note:
             text = open(page).read().replace("<h2>Every TQ</h2>", f"<h2>Every TQ</h2><p>{html.escape(note)}</p>")
             open(page, "w").write(text)

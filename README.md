@@ -255,7 +255,8 @@ Pages for it the first time: https://apease.github.io/tq-batch/.  It keeps
 well under GitHub's limits (1 GB per Pages site, repositories ideally under 1
 GB, files under 100 MB):
 
-- the site is capped at `--site-cap` (250 MB).  Every TQ's SInE problem (what
+- problems and axiom files are published gzipped (`.p.gz`, `.ax.gz`).
+- the site is capped at `--site-cap` (250 MB), compressed.  Every TQ's SInE problem (what
   the provers were given) goes in first, then whole-KB problems with the axiom
   files they include, while they fit; the page says how many were left out.
 - it refuses to push when the repository's size on GitHub (`gh repo view
