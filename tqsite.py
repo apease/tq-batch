@@ -233,6 +233,75 @@ td.ok{background:#d7f5d7} td.uv{background:#eef7c9} td.bad{background:#ffc0cb}
 img{max-width:100%;height:auto;border:1px solid #ccc;margin:6px 0}
 """
 PLACE = ("SKYBLUE", "LIME", "YELLOW")
+SIGMA_RS = "https://github.com/ontologyportal/sigma-rs"
+TQ_BATCH = "https://github.com/apease/tq-batch"
+# backend: (home page or repository, description)
+SYSTEMS = {
+    "embedded": (SIGMA_RS, "Vampire linked into Sigma-rs as a library (the sumo executable's "
+                 "embedded backend), on Sigma-rs's TPTP translation."),
+    "subprocess": ("https://vprover.github.io/", "The Vampire executable, run by Sigma-rs as a "
+                   "separate process with its default strategy (its CASC portfolio when the prover "
+                   "selects the axioms)."),
+    "e": ("https://www.eprover.org/", "E, the equational superposition prover, run by Sigma-rs "
+          "with --auto."),
+    "native": (SIGMA_RS, "SUPr (SUMO Prover), Sigma-rs's own saturation prover built for SUMO. "
+               "It prints no proof, so its proofs are not checked."),
+    "cvc5": ("https://cvc5.github.io/", "The cvc5 SMT solver, with its CASC package's strategy "
+             "schedule, on SMT-LIB converted from the TPTP problem; conjecture use is checked "
+             "with its unsat core."),
+    "iprover": ("https://gitlab.com/korovin/iprover", "iProver, an instantiation-based prover "
+                "(Inst-Gen) combined with superposition."),
+    "leo3": ("https://github.com/leoprover/Leo-III", "Leo-III, a higher-order prover, with E as "
+             "its first-order back end. Proofs E closes cite every clause, so they are not checked."),
+    "tha": ("https://github.com/apease/vampire/tree/thf-arith", "THA-Vampire: a Vampire build "
+            "that handles arithmetic in THF (higher-order) input, run with its portfolio on "
+            "Sigma-rs's THF translation. Its proofs are not checked yet."),
+}
+SINE_TEXT = ("TQs some run proved, rewritten to load {}, to show how axiom selection copes when "
+             "most of the knowledge base is irrelevant.")
+# source (or the prefix of a grouped source's label): (page, description)
+CATEGORIES = {
+    "sumo": ("https://github.com/ontologyportal/sumo/tree/master/tests", "SUMO's own test "
+             "questions, against the whole SUMO knowledge base unless a TQ names its files."),
+    "temporal": ("https://github.com/apease/temporal", "Gregorian calendar arithmetic in SUMO."),
+    "spatial": ("https://github.com/apease/spatial", "Spatial word problems in SUMO."),
+    "winograd": ("https://github.com/apease/winograd", "Winograd schemas (WSC285) formalized "
+                 "in SUMO."),
+    "modal": ("https://github.com/ontologyportal/modal", "The possible-worlds (Kripke) THF "
+              "translation of SUMO's modal operators."),
+    "sine-merge": (TQ_BATCH, SINE_TEXT.format("only Merge.kif, with the axioms their proofs cite "
+                                              "from other files written into the TQ")),
+    "sine-milo": (TQ_BATCH, SINE_TEXT.format("Merge.kif and Mid-level-ontology.kif, with the "
+                                             "axioms their proofs cite from other files written "
+                                             "into the TQ")),
+    "sine-all": (TQ_BATCH, SINE_TEXT.format("every ontology of SUMO's config.xml")),
+    "tha": (None, "Vampire THF arithmetic suite: what Vampire handles when arithmetic occurs "
+            "inside THF input, arithmetic alone and mixed with higher-order reasoning."),
+}
+
+
+def _anchor(kind, key):
+    return f"{kind}-{re.sub(r'[^A-Za-z0-9]+', '-', key)}"
+
+
+def _info(table, key):
+    return table.get(key) or table.get(re.sub(r"-[^-]+$", "", key)) or (None, None)
+
+
+def _link(table, kind, key, text):
+    """text linked to key's page, or to its description on this page."""
+    url, _ = _info(table, key)
+    return f'<a href="{html.escape(url or "#" + _anchor(kind, key))}">{html.escape(text)}</a>'
+
+
+def _descriptions(title, table, kind, keys, name=lambda k: k):
+    h = [f"<h2>{title}</h2>", "<dl>"]
+    for k in keys:
+        url, text = _info(table, k)
+        more = f' <a href="{html.escape(url)}">{html.escape(url)}</a>' if url else ""
+        h.append(f'<dt id="{_anchor(kind, k)}"><b>{html.escape(name(k))}</b></dt>'
+                 f"<dd>{html.escape(text or 'No description yet.')}{more}</dd>")
+    return h + ["</dl>"]
 
 
 def tptp_files(tptp_root, source, tq):
@@ -248,7 +317,7 @@ def tptp_files(tptp_root, source, tq):
     return out if os.path.isdir(pdir) else {}
 
 
-def _division(title, items, provers):
+def _division(title, items, provers, source=None):
     """A CASC-style summary table for these TQs, provers ranked by TQs solved."""
     yes = [v for v in items if _expects_yes(v)]
     no = [v for v in items if not _expects_yes(v)]
@@ -263,10 +332,11 @@ def _division(title, items, provers):
     ranks = sorted({s["solved"] for s in stats.values() if s["solved"]}, reverse=True)[:len(PLACE)]
     place = {b: PLACE[ranks.index(stats[b]["solved"])] for b in order if stats[b]["solved"] in ranks}
     e = html.escape
-    h = [f'<table><tr><th class="l" bgcolor="GREY"><span class="small">{e(title)}</span></th>']
+    head = _link(CATEGORIES, "cat", source, title) if source else e(title)
+    h = [f'<table><tr><th class="l" bgcolor="GREY"><span class="small">{head}</span></th>']
     for b in order:
         bg = f' bgcolor="{place[b]}"' if b in place else ""
-        h.append(f"<th{bg}>{e(PROVER_NAMES.get(b, b))}</th>")
+        h.append(f"<th{bg}>{_link(SYSTEMS, 'sys', b, PROVER_NAMES.get(b, b))}</th>")
     h.append("</tr>")
     rows_ = [(f"Solved/{len(yes)}", lambda s: f"{s['solved']}/{len(yes)}"),
              (f"Solutions/{len(yes)}", lambda s: f"{s['solutions']}/{len(yes)}"),
@@ -312,6 +382,9 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          '<hr><span class="key">Colour key: <span style="background-color:SKYBLUE">1st place</span>'
          '<span style="background-color:LIME">2nd place</span>'
          '<span style="background-color:YELLOW">3rd place</span></span><hr>',
+         "<p>Prover and category names link to their home pages or repositories; "
+         '<a href="#systems">Systems</a> and <a href="#categories">Test categories</a> at the end '
+         "describe each.</p>",
          "<p><b>Solved</b>: TQs with expected answer yes that the prover proved. <b>Solutions</b>: "
          "those proved with a proof that was checked to use the conjecture (SUPr prints no proof, "
          "and Leo-III's proofs closed by E and THA-Vampire's portfolio proofs are not checked). "
@@ -319,7 +392,7 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          "seconds.</p>"]
     h += _division("All TQs", list(by.values()), provers)
     for src in sorted({s for s, _ in by}):
-        h += _division(src, [v for (s, _), v in by.items() if s == src], provers)
+        h += _division(src, [v for (s, _), v in by.items() if s == src], provers, src)
     if graph_files:
         h.append("<h2>Performance by problem size</h2>")
         h.append(f"<p>{e(GRAPH_NOTE)}</p>")
@@ -330,12 +403,25 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
           "given (Sigma-rs's SInE selection); <b>KB</b> is the whole knowledge base, by "
           "<code>include('Axioms/...')</code> (set <code>$TPTP</code> to the directory holding "
           "<code>Axioms/</code>). A cell gives the prover's time when it proved the TQ (* = no "
-          "checked proof), otherwise its status (T/O = timeout, GaveUp, Error, ...). "
-          "Pink marks a proof of a TQ whose expected answer is no, or one that did not use the "
-          "conjecture.</p>",
+          "checked proof), otherwise its status.</p>",
+          '<table class="key"><tr><th class="l" colspan="2">Cell key</th></tr>'
+          '<tr><td class="ok">2.3</td><td class="l">proved, with a proof checked to use the '
+          "conjecture (time in seconds)</td></tr>"
+          '<tr><td class="uv">2.3*</td><td class="l">proved, but the prover gave no proof that '
+          "could be checked (SUPr, Leo-III via E, THA-Vampire)</td></tr>"
+          '<tr><td class="bad">2.3</td><td class="l">wrong: proved a TQ whose expected answer is '
+          "no</td></tr>"
+          '<tr><td class="bad">CONTRA</td><td class="l">proof that did not use the conjecture: the '
+          "knowledge base is inconsistent (TQ-CONTRA: the TQ's own assertions contradict it)</td></tr>"
+          '<tr><td>T/O</td><td class="l">not proved: T/O = timeout, GaveUp = search ended without '
+          "a proof, CSat/Sat = counter-model found, Hang = killed after ignoring its time limit, "
+          "Unknown = finished with no verdict, Error / TypeError / Inappropriate = the prover failed "
+          "or rejected the input</td></tr>"
+          '<tr><td>-</td><td class="l">not run</td></tr></table>',
           '<table><tr><th class="l">source</th><th class="l">TQ</th><th>TPTP</th><th>expected</th>'
           "<th>KB formulas</th><th>axioms given</th>" +
-          "".join(f"<th>{e(PROVER_NAMES.get(b, b))}</th>" for b in provers) + "</tr>"]
+          "".join(f"<th>{_link(SYSTEMS, 'sys', b, PROVER_NAMES.get(b, b))}</th>" for b in provers)
+          + "</tr>"]
     for (src, tq), v in sorted(by.items()):
         name = os.path.basename(tq)[:-len(".kif.tq")]
         files = tptp_files(tptp_root, src, tq) if rel_root else {}
@@ -347,12 +433,16 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
         any_r = next(iter(v.values()))
         kbf = next((r["kb"]["formulas"] for r in v.values() if r.get("kb")), None)
         pax = any_r.get("problem_axioms")
-        h.append(f'<tr class="prob"><td class="l">{e(src)}</td><td class="l">{e(name)}</td>'
+        h.append(f'<tr class="prob"><td class="l">{_link(CATEGORIES, "cat", src, src)}</td><td class="l">{e(name)}</td>'
                  f'<td>{" ".join(links) or "-"}</td><td>{e(any_r.get("answer") or "yes")}</td>'
                  f'<td>{kbf if kbf is not None else "-"}</td><td>{pax if pax is not None else "-"}</td>' +
                  "".join(_cell(v.get(b), _expects_yes(v)) for b in provers) + "</tr>")
-    h += ["</table>",
-          '<p class="small">Made by <code>tq_batch.py</code> '
+    h.append("</table>")
+    h += [f'<div id="systems"></div>'] + _descriptions("Systems", SYSTEMS, "sys", provers,
+                                                        lambda b: PROVER_NAMES.get(b, b))
+    h += [f'<div id="categories"></div>'] + _descriptions("Test categories", CATEGORIES, "cat",
+                                                           sorted({s for s, _ in by}))
+    h += ['<p class="small">Made by <code>tq_batch.py</code> '
           '(<a href="https://github.com/apease/tq-batch">github.com/apease/tq-batch</a>). '
           "Layout after CASC's division summaries (tptp.org/CASC).</p>", "</body></html>"]
     path = os.path.join(run_dir, "leaderboard.html")
