@@ -36,6 +36,7 @@ Or every weeknight at 22:00 (`crontab -e`):
 | `iprover` | iProver (`iproveropt`, PATH or `~/workspace/iprover`) | on the same TPTP problem | the proof has a `negated_conjecture` step |
 | `leo3` | Leo-III (newest `leo3*.jar` in `~/Programs/LEO-III-STC` or `~/workspace/Leo-III`, or `--leo3`; needs `java`) | on the same TPTP problem, with E as its first-order back end (`-a e=...`) and its own axiom selection off (`--noaxiomselection`) | the proof has a `negated_conjecture` step, but only when Leo-III found the proof itself: when E closed it, the proof cites every clause handed to E, so it is reported unchecked (`Thm*`) |
 | `subprocess` | Vampire on PATH (not in the default list) | `sumo test --backend subprocess` | proof has a `negated_conjecture` step |
+| `tha` | THA-Vampire, Vampire with THF arithmetic (`vampire-tha` on PATH, or `--tha-vampire`) | `sumo test --backend tha` with a sumo that has that backend (`--sumo-tha`, default `~/workspace/sigma-rs-tha/target/release/sumo`): THF with THF arithmetic, Vampire's portfolio, whatever `--lang` says | none yet: `sumo test` prints no proof for Vampire's portfolio output, so its proofs are reported unchecked (`Thm*`) |
 
 Leo-III gets a copy of the problem with each negated equality written
 `~ (X = Y)` instead of `~X = Y`: both are valid TPTP, but Leo-III's TFF parser

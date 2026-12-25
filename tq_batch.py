@@ -4,8 +4,8 @@ until a time budget is spent; meant to run overnight.
 
   ./tq_batch.py --budget 8h [options]
 
-Provers: Sigma-rs's own backends (embedded Vampire, E, SUPr, and Vampire on PATH
-as "subprocess"), plus cvc5, iProver and Leo-III, which Sigma-rs does not drive: they
+Provers: Sigma-rs's own backends (embedded Vampire, E, SUPr, Vampire on PATH
+as "subprocess", and THA-Vampire, Vampire with THF arithmetic, as "tha"), plus cvc5, iProver and Leo-III, which Sigma-rs does not drive: they
 are given the TPTP problem Sigma-rs would send (`sumo translate --test`: the same
 SInE selection, assertions and negated conjecture) and run directly.  cvc5 runs
 the strategy schedule of its CASC package (do_THM_NAR, or do_THM_ARI for TFF
@@ -63,7 +63,7 @@ SHORT = {"Theorem": "Thm", "Unsatisfiable": "Unsat", "ContradictoryAxioms": "CON
          "GaveUp": "GaveUp", "Hang": "Hang", "Error": "Error"}
 PROVER_NAMES = {"embedded": "Vampire (embedded)", "subprocess": "Vampire (subprocess)",
                 "e": "E", "native": "SUPr", "cvc5": "cvc5", "iprover": "iProver",
-                "leo3": "Leo-III"}
+                "leo3": "Leo-III", "tha": "THA-Vampire"}
 # Provers Sigma-rs does not drive itself: they get the TPTP problem Sigma-rs
 # would send (`sumo translate --test`, same SInE selection) and run directly.
 EXTERNAL = ("cvc5", "iprover", "leo3")
@@ -508,7 +508,19 @@ def find_cvc5(arg):
     return None
 
 
-def available_provers(sumo, eprover, wanted, cvc5_dir=None, iprover=None, leo3=None):
+def find_sumo_tha(arg, sumo):
+    """A sumo with the tha backend: --sumo-tha, else the sigma-rs THA build, else --sumo."""
+    cands = [arg] if arg else []
+    cands += [os.path.join(HOME, "workspace", "sigma-rs-tha", "target", "release", "sumo"), sumo]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            r = subprocess.run([c, "test", "--help"], capture_output=True, text=True)
+            if "'tha'" in r.stdout:
+                return c
+    return None
+
+
+def available_provers(sumo, eprover, wanted, cvc5_dir=None, iprover=None, leo3=None, tha=None):
     out = []
     for b in wanted:
         if b == "cvc5" and not cvc5_dir:
@@ -521,6 +533,9 @@ def available_provers(sumo, eprover, wanted, cvc5_dir=None, iprover=None, leo3=N
             log("  E not found (--eprover): skipping the e backend")
         elif b == "subprocess" and not shutil.which("vampire"):
             log("  vampire not on PATH: skipping the subprocess backend")
+        elif b == "tha" and not (tha and tha.get("sumo") and tha.get("vampire")):
+            log("  THA-Vampire or a sumo with the tha backend not found (--tha-vampire, --sumo-tha): "
+                "skipping THA-Vampire")
         elif b == "embedded":
             r = subprocess.run([sumo, "test", "--help"], capture_output=True, text=True)
             if "embedded" in r.stdout:
@@ -551,12 +566,19 @@ def classify(text, rc, killed):
     return st, has_proof
 
 
-def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath, selection="sigma"):
+def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath, selection="sigma",
+               tha=None):
     tmp = tempfile.mkdtemp(prefix="tqb-")
     try:
         shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
-        cmd = [sumo, "-q", "--ugly", "--db", tmp, "test", "--backend", backend,
-               "--lang", lang, "--timeout", str(int(timeout))]
+        if backend == "tha":
+            # THA-Vampire's own sumo; no --lang, so the tha backend's THF with
+            # THF arithmetic applies.
+            cmd = [tha["sumo"], "-q", "--ugly", "--db", tmp, "test", "--backend", "tha",
+                   "--tha-vampire", tha["vampire"], "--timeout", str(int(timeout))]
+        else:
+            cmd = [sumo, "-q", "--ugly", "--db", tmp, "test", "--backend", backend,
+                   "--lang", lang, "--timeout", str(int(timeout))]
         if backend == "e":
             cmd += ["--eprover", eprover]
         if selection == "prover":
@@ -1795,9 +1817,13 @@ def main():
     ap.add_argument("--budget", type=parse_duration,
                     help="total testing time, e.g. 8h, 90m, 2h30m")
     ap.add_argument("--sources", default=os.path.join(HERE, "sources.conf"))
-    ap.add_argument("--provers", default="embedded,e,native,cvc5,iprover,leo3",
-                    help="comma list of provers to try (default: embedded,e,native,cvc5,iprover,leo3; add "
-                         "subprocess for Vampire on PATH); unavailable ones are skipped")
+    ap.add_argument("--provers", default="embedded,e,native,cvc5,iprover,leo3,tha",
+                    help="comma list of provers to try (default: embedded,e,native,cvc5,iprover,leo3,tha; "
+                         "add subprocess for Vampire on PATH); unavailable ones are skipped")
+    ap.add_argument("--tha-vampire", default=shutil.which("vampire-tha"),
+                    help="THA-Vampire, the Vampire build with THF arithmetic (default: vampire-tha on PATH)")
+    ap.add_argument("--sumo-tha", help="a sumo with the tha backend (default: "
+                    "~/workspace/sigma-rs-tha/target/release/sumo, else --sumo)")
     ap.add_argument("--cvc5-dir", help="cvc5's CASC package directory (default: newest "
                     "~/Programs/CVC5/cvc5---*)")
     ap.add_argument("--iprover", help="the iproveropt executable (default: PATH, ~/workspace/iprover)")
@@ -1920,14 +1946,15 @@ def main():
     log(f"budget {fmt_dur(args.budget)}: started {datetime.datetime.now():%H:%M}, will stop by "
         f"{datetime.datetime.fromtimestamp(start + args.budget):%H:%M} (seed {seed})")
     tools = {"cvc5": find_cvc5(args.cvc5_dir), "iprover": find_iprover(args.iprover),
-             "leo3": find_leo3(args.leo3), "eprover": eprover, "selection": args.selection}
+             "leo3": find_leo3(args.leo3), "eprover": eprover, "selection": args.selection,
+             "tha": {"sumo": find_sumo_tha(args.sumo_tha, args.sumo), "vampire": args.tha_vampire}}
     wanted = args.provers.split(",")
     if args.selection == "prover" and "subprocess" not in wanted and shutil.which("vampire"):
         # Embedded Vampire runs with SInE off inside Sigma-rs; standalone
         # Vampire's portfolio is the Vampire that selects its own axioms.
         wanted.append("subprocess")
     provers = available_provers(args.sumo, eprover, wanted, tools["cvc5"],
-                                tools["iprover"], tools["leo3"])
+                                tools["iprover"], tools["leo3"], tools["tha"])
     log(f"axiom selection: {SELECTION_TEXT[args.selection]}")
     if not provers:
         sys.exit("no provers available")
@@ -2029,7 +2056,8 @@ def main():
                     job = lambda b=b, lp=lp: results.__setitem__(b, run_external(b, tptp, limit, lp, tools, tq))
                 else:
                     job = lambda b=b, lp=lp: results.__setitem__(
-                        b, run_prover(args.sumo, db, tq, b, eprover, args.lang, limit, lp, args.selection))
+                        b, run_prover(args.sumo, db, tq, b, eprover, args.lang, limit, lp, args.selection,
+                                      tools["tha"]))
                 th = threading.Thread(target=job)
                 th.start(); threads.append(th)
             for th in threads:
