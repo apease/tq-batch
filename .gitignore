@@ -8,5 +8,6 @@ runs/2*/*
 !runs/2*/results.csv
 !runs/2*/contradiction.md
 !runs/2*/comparison.md
+!runs/2*/graphs/
 __pycache__/
 *.pyc

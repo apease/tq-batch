@@ -1,0 +1,504 @@
+"""Graphs, the leaderboard page and the github.io site of a tq-batch run.
+
+graphs(run_dir, rows, provers)    SVG graphs of prover performance in RUN/graphs/
+leaderboard(run_dir, ...)         RUN/leaderboard.html, in the style of CASC's
+                                  division summaries, linking each TQ's TPTP problems
+publish(run_dir, ...)             the leaderboard, graphs and TPTP problems on the
+                                  repository's gh-pages branch, within a size cap
+
+Standard library only, like tq_batch.py.
+"""
+import html, json, math, os, re, shutil, subprocess, tempfile
+
+PROVED = ("Theorem", "Unsatisfiable")
+# Categorical slots in fixed order, so a prover keeps its colour across graphs
+# and runs (light, dark).
+SERIES = [("#2a78d6", "#3987e5"), ("#eb6834", "#d95926"), ("#1baf7a", "#199e70"),
+          ("#eda100", "#c98500"), ("#e87ba4", "#d55181"), ("#008300", "#0ca30c"),
+          ("#6250d6", "#9085e9"), ("#e34948", "#e66767")]
+SLOT = {"embedded": 0, "e": 1, "native": 2, "cvc5": 3, "iprover": 4, "leo3": 5, "tha": 6,
+        "subprocess": 7}
+GRAPHS = (("kb-formulas", "knowledge-base formulas", "TQs proved by size of the knowledge base (formulas)"),
+          ("kb-symbols", "knowledge-base symbols", "TQs proved by size of the knowledge base (symbols)"),
+          ("problem-axioms", "axioms given to the prover", "TQs proved by size of the TPTP problem"),
+          ("cactus", "time limit (s)", "TQs proved within a given time"))
+MIN_BIN = 3          # a size bin with fewer TQs is not plotted
+# GitHub Pages allows a 1 GB site and recommends repositories under 1 GB; stay
+# well under both.
+SITE_CAP = 250 * 2**20
+REPO_CAP = 500 * 2**20
+
+
+def _colour(b):
+    return SERIES[SLOT.get(b, 7) % len(SERIES)]
+
+
+def _by_tq(rows):
+    by = {}
+    for r in rows:
+        by.setdefault((r["source"], r["tq"]), {})[r["backend"]] = r
+    return by
+
+
+def _expects_yes(v):
+    return (next(iter(v.values())).get("answer") or "yes") == "yes"
+
+
+def _proved(r):
+    return bool(r) and r["status"] in PROVED
+
+
+def _log_bins(values, per_decade=3):
+    """Bin edges spaced evenly in log10, covering the values."""
+    lo, hi = math.log10(max(min(values), 1)), math.log10(max(max(values), 1))
+    n = max(1, math.ceil((hi - lo) * per_decade + 1e-9))
+    return [10 ** (lo + i * (hi - lo) / n) for i in range(n + 1)] if hi > lo else [10 ** lo, 10 ** lo]
+
+
+def size_series(by, provers, size_of):
+    """{prover: [(median size, percent proved, TQs)]} over log-spaced size bins,
+    counting only TQs whose expected answer is yes."""
+    pts = [(size_of(v), v) for v in by.values() if _expects_yes(v) and size_of(v)]
+    if not pts:
+        return {}
+    edges = _log_bins([s for s, _ in pts])
+    bins = [[] for _ in range(len(edges) - 1 or 1)]
+    for s, v in pts:
+        i = next((i for i in range(len(bins)) if s <= edges[i + 1] * (1 + 1e-9)), len(bins) - 1)
+        bins[i].append((s, v))
+    out = {b: [] for b in provers}
+    for members in bins:
+        if len(members) < MIN_BIN:
+            continue
+        sizes = sorted(s for s, _ in members)
+        mid = sizes[len(sizes) // 2]
+        for b in provers:
+            ok = sum(1 for _, v in members if _proved(v.get(b)))
+            out[b].append((mid, 100.0 * ok / len(members), len(members)))
+    return out
+
+
+def cactus_series(by, provers):
+    """{prover: [(seconds, TQs proved within that time)]}."""
+    out = {}
+    for b in provers:
+        ts = sorted(v[b]["seconds"] for v in by.values() if _expects_yes(v) and _proved(v.get(b)))
+        out[b] = [(t, i + 1) for i, t in enumerate(ts)]
+    return out
+
+
+def _nice(hi):
+    """A round axis maximum and tick step at or above hi."""
+    if hi <= 0:
+        return 1, 1
+    mag = 10 ** math.floor(math.log10(hi))
+    for m in (1, 2, 2.5, 5, 10):
+        if hi <= m * mag:
+            top = m * mag
+            break
+    step = top / 5
+    return top, step
+
+
+def _fmt(x):
+    if x >= 10000:
+        return f"{x / 1000:.0f}K"
+    if x >= 1000:
+        return f"{x:,.0f}"
+    return f"{x:g}" if x == int(x) else f"{x:.1f}"
+
+
+def svg_chart(series, provers, xlabel, ylabel, title, log_x, step=False, y_max=None):
+    """A line chart as a standalone SVG: one 2px line per prover, a legend above,
+    hairline grid, a <title> tooltip on each point, light and dark styles."""
+    W, H, L, R, T, B = 760, 440, 64, 24, 92, 56
+    pw, ph = W - L - R, H - T - B
+    xs = [x for b in provers for x, *_ in series.get(b, [])]
+    ys = [y for b in provers for _, y, *_ in series.get(b, [])]
+    if not xs:
+        return None
+    if log_x:
+        x0, x1 = math.floor(math.log10(max(min(xs), 1))), math.ceil(math.log10(max(max(xs), 10)))
+        x1 = max(x1, x0 + 1)
+        fx = lambda x: L + pw * (math.log10(max(x, 1)) - x0) / (x1 - x0)
+        xticks = [10 ** e for e in range(x0, x1 + 1)]
+    else:
+        top, st = _nice(max(xs))
+        fx = lambda x: L + pw * x / top
+        xticks = [st * i for i in range(6)]
+    ytop, yst = (y_max, y_max / 5) if y_max else _nice(max(ys) or 1)
+    fy = lambda y: T + ph - ph * y / ytop
+    css = ("svg{font:12px system-ui,-apple-system,'Segoe UI',sans-serif}"
+           ".bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.grid{stroke:#e4e3df;stroke-width:1}"
+           ".ax{stroke:#a8a7a1;stroke-width:1}.ring{stroke:#fcfcfb}" +
+           "".join(f".s{i}{{stroke:{c[0]}}}.f{i}{{fill:{c[0]}}}" for i, c in enumerate(SERIES)) +
+           "@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}"
+           ".grid{stroke:#353533}.ax{stroke:#6b6a65}.ring{stroke:#1a1a19}" +
+           "".join(f".s{i}{{stroke:{c[1]}}}.f{i}{{fill:{c[1]}}}" for i, c in enumerate(SERIES)) + "}")
+    e = html.escape
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+           f'role="img" aria-label="{e(title)}"><style>{css}</style>',
+           f'<rect class="bg" width="{W}" height="{H}"/>',
+           f'<text class="t1" x="{L}" y="24" font-size="15" font-weight="600">{e(title)}</text>']
+    lx, ly = L, 50
+    for b in provers:
+        name = PROVER_NAMES.get(b, b)
+        wdt = 34 + 7 * len(name)
+        if lx + wdt > W - R:
+            lx, ly = L, ly + 20
+        cls = f"s{SLOT.get(b, 7) % len(SERIES)}"
+        out.append(f'<line class="{cls}" x1="{lx}" y1="{ly - 4}" x2="{lx + 18}" y2="{ly - 4}" '
+                   f'stroke-width="2" stroke-linecap="round"/>'
+                   f'<text class="t2" x="{lx + 24}" y="{ly}">{e(name)}</text>')
+        lx += wdt
+    for i in range(6):
+        y = fy(yst * i)
+        out.append(f'<line class="grid" x1="{L}" x2="{L + pw}" y1="{y:.1f}" y2="{y:.1f}"/>'
+                   f'<text class="t2" x="{L - 8}" y="{y + 4:.1f}" text-anchor="end">{_fmt(yst * i)}</text>')
+    for xt in xticks:
+        x = fx(xt)
+        out.append(f'<line class="ax" x1="{x:.1f}" x2="{x:.1f}" y1="{T + ph}" y2="{T + ph + 4}"/>'
+                   f'<text class="t2" x="{x:.1f}" y="{T + ph + 18}" text-anchor="middle">{_fmt(xt)}</text>')
+    out.append(f'<line class="ax" x1="{L}" x2="{L + pw}" y1="{T + ph}" y2="{T + ph}"/>')
+    out.append(f'<text class="t2" x="{L + pw / 2}" y="{H - 12}" text-anchor="middle">{e(xlabel)}</text>'
+               f'<text class="t2" transform="translate(16 {T + ph / 2}) rotate(-90)" '
+               f'text-anchor="middle">{e(ylabel)}</text>')
+    for b in provers:
+        pts = series.get(b, [])
+        if not pts:
+            continue
+        cls = f"s{SLOT.get(b, 7) % len(SERIES)}"
+        if step:
+            d = f"M{fx(0):.1f},{fy(0):.1f}"
+            for x, y in pts:
+                d += f"H{fx(x):.1f}V{fy(y):.1f}"
+        else:
+            d = "M" + "L".join(f"{fx(p[0]):.1f},{fy(p[1]):.1f}" for p in pts)
+        out.append(f'<path class="{cls}" d="{d}" fill="none" stroke-width="2" '
+                   f'stroke-linejoin="round" stroke-linecap="round"/>')
+        marks = pts[-1:] if step else pts
+        for p in marks:
+            tip = (f"{PROVER_NAMES.get(b, b)}: {p[1]} proved within {p[0]:.1f}s" if step else
+                   f"{PROVER_NAMES.get(b, b)}: {p[1]:.0f}% of {p[2]} TQs (median size {_fmt(p[0])})")
+            out.append(f'<circle class="f{cls[1:]} ring" cx="{fx(p[0]):.1f}" cy="{fy(p[1]):.1f}" r="4" '
+                       f'stroke-width="2"><title>{e(tip)}</title></circle>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def graphs(run_dir, rows, provers):
+    """Write RUN/graphs/*.svg; return [(file, caption)] for those drawn."""
+    by = _by_tq(rows)
+    kb = lambda key: lambda v: next((r["kb"][key] for r in v.values() if r.get("kb")), None)
+    pa = lambda v: next((r["problem_axioms"] for r in v.values() if r.get("problem_axioms")), None)
+    data = {"kb-formulas": size_series(by, provers, kb("formulas")),
+            "kb-symbols": size_series(by, provers, kb("symbols")),
+            "problem-axioms": size_series(by, provers, pa),
+            "cactus": cactus_series(by, provers)}
+    gdir = os.path.join(run_dir, "graphs")
+    os.makedirs(gdir, exist_ok=True)
+    made = []
+    for name, xlabel, title in GRAPHS:
+        cactus = name == "cactus"
+        svg = svg_chart(data[name], provers, xlabel,
+                        "TQs proved" if cactus else "% of TQs proved", title,
+                        log_x=not cactus, step=cactus, y_max=None if cactus else 100)
+        path = os.path.join(gdir, name + ".svg")
+        if svg:
+            open(path, "w").write(svg)
+            made.append((f"graphs/{name}.svg", title))
+        elif os.path.exists(path):
+            os.remove(path)
+    return made
+
+
+GRAPH_NOTE = ("Only TQs whose expected answer is yes are counted.  Sizes are binned evenly on a "
+              f"log scale; a point is the median size of its bin's TQs, and bins of fewer than {MIN_BIN} "
+              "TQs are left out.  The cactus graph counts the TQs each prover proved within each time.")
+
+
+# ------------------------------------------------------------------ leaderboard
+
+CASC_CSS = """
+body{font-family:Arial,Helvetica,sans-serif;margin:16px;color:#000;background:#fff}
+h1{font-size:20px} h2{font-size:16px;margin-top:28px}
+table{border-collapse:collapse;margin:8px 0 18px}
+th,td{border:1px solid #888;padding:2px 6px;font-size:13px}
+th{font-weight:bold;text-align:center} td{text-align:center}
+td.l,th.l{text-align:left}
+.small{font-size:11px;font-weight:normal}
+.key span{padding:1px 6px;margin-right:4px}
+tr.prob td{font-size:12px;white-space:nowrap}
+td.ok{background:#d7f5d7} td.uv{background:#eef7c9} td.bad{background:#ffc0cb}
+img{max-width:100%;height:auto;border:1px solid #ccc;margin:6px 0}
+"""
+PLACE = ("SKYBLUE", "LIME", "YELLOW")
+
+
+def tptp_files(tptp_root, source, tq):
+    """{version: path relative to tptp_root} of a TQ's archived problems."""
+    name = os.path.basename(tq)[:-len(".kif.tq")]
+    out = {}
+    pdir = os.path.join(tptp_root, "Problems", source)
+    for fc in "+_^":
+        for ver in "12":
+            rel = f"Problems/{source}/{name}{fc}{ver}.p"
+            if os.path.exists(os.path.join(tptp_root, rel)):
+                out[ver] = rel
+    return out if os.path.isdir(pdir) else {}
+
+
+def _division(title, items, provers):
+    """A CASC-style summary table for these TQs, provers ranked by TQs solved."""
+    yes = [v for v in items if _expects_yes(v)]
+    no = [v for v in items if not _expects_yes(v)]
+    stats = {}
+    for b in provers:
+        solved = [v[b] for v in yes if _proved(v.get(b))]
+        stats[b] = {"solved": len(solved),
+                    "solutions": sum(1 for r in solved if r.get("proof") and r.get("verdict") == "ok"),
+                    "time": sum(r["seconds"] for r in solved) / len(solved) if solved else None,
+                    "wrong": sum(1 for v in no if _proved(v.get(b)))}
+    order = sorted(provers, key=lambda b: (-stats[b]["solved"], stats[b]["time"] or 1e9))
+    ranks = sorted({s["solved"] for s in stats.values() if s["solved"]}, reverse=True)[:len(PLACE)]
+    place = {b: PLACE[ranks.index(stats[b]["solved"])] for b in order if stats[b]["solved"] in ranks}
+    e = html.escape
+    h = [f'<table><tr><th class="l" bgcolor="GREY"><span class="small">{e(title)}</span></th>']
+    for b in order:
+        bg = f' bgcolor="{place[b]}"' if b in place else ""
+        h.append(f"<th{bg}>{e(PROVER_NAMES.get(b, b))}</th>")
+    h.append("</tr>")
+    rows_ = [(f"Solved/{len(yes)}", lambda s: f"{s['solved']}/{len(yes)}"),
+             (f"Solutions/{len(yes)}", lambda s: f"{s['solutions']}/{len(yes)}"),
+             ("Av. time over solved", lambda s: "-" if s["time"] is None else f"{s['time']:.2f}")]
+    if no:
+        rows_.append((f"Wrong/{len(no)}", lambda s: f"{s['wrong']}/{len(no)}"))
+    for label, f in rows_:
+        h.append(f'<tr><td class="l">{e(label)}</td>' + "".join(f"<td>{f(stats[b])}</td>" for b in order)
+                 + "</tr>")
+    h.append("</table>")
+    return h
+
+
+def _cell(r, expects_yes):
+    if r is None:
+        return "<td>-</td>"
+    short = SHORT.get(r["status"], r["status"])
+    if r["status"] in PROVED:
+        cls = "ok" if expects_yes and r.get("proof") else ("uv" if expects_yes else "bad")
+        return f'<td class="{cls}">{r["seconds"]:.1f}{"" if r.get("proof") else "*"}</td>'
+    if r["status"] in ("ContradictoryAxioms", "TQContradiction"):
+        return f'<td class="bad">{html.escape(short)}</td>'
+    return f"<td>{html.escape(short)}</td>"
+
+
+def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph_files=()):
+    """Write RUN/leaderboard.html and return its path.  linked: the problem
+    paths (relative to tptp_root) the page may link to; default all that exist."""
+    by = _by_tq(rows)
+    e = html.escape
+    tptp_root = tptp_root or os.path.join(run_dir, "tptp")
+    rel_root = os.path.relpath(tptp_root, run_dir) if os.path.isdir(tptp_root) else None
+    sel = {"sigma": "Sigma-rs's SInE selected the axioms; every prover got that selection.",
+           "prover": "Sigma-rs sent the whole knowledge base; provers that can select axioms did."}
+    h = ["<!DOCTYPE html>", '<html lang="en"><head><meta charset="utf-8">',
+         f"<title>tq-batch results {e(meta['stamp'])}</title>",
+         '<meta name="viewport" content="width=device-width,initial-scale=1">',
+         f"<style>{CASC_CSS}</style></head><body>",
+         f"<h1>tq-batch results: run {e(meta['stamp'])}</h1>",
+         f"<p>SUMO test questions (TQs) translated to TPTP by Sigma-rs and given to each prover. "
+         f"Started {e(meta.get('start', '?'))}, finished {e(meta.get('end', '?'))}; {len(by)} TQs. "
+         f"{e(sel.get(meta.get('selection', 'sigma'), ''))}</p>",
+         '<hr><span class="key">Colour key: <span style="background-color:SKYBLUE">1st place</span>'
+         '<span style="background-color:LIME">2nd place</span>'
+         '<span style="background-color:YELLOW">3rd place</span></span><hr>',
+         "<p><b>Solved</b>: TQs with expected answer yes that the prover proved. <b>Solutions</b>: "
+         "those proved with a proof that was checked to use the conjecture (SUPr prints no proof, "
+         "and Leo-III's proofs closed by E and THA-Vampire's portfolio proofs are not checked). "
+         "<b>Wrong</b>: TQs with expected answer no that the prover proved. Times are wall-clock "
+         "seconds.</p>"]
+    h += _division("All TQs", list(by.values()), provers)
+    for src in sorted({s for s, _ in by}):
+        h += _division(src, [v for (s, _), v in by.items() if s == src], provers)
+    if graph_files:
+        h.append("<h2>Performance by problem size</h2>")
+        h.append(f"<p>{e(GRAPH_NOTE)}</p>")
+        for f, cap in graph_files:
+            h.append(f'<div><img src="{e(f)}" alt="{e(cap)}"></div>')
+    h += ["<h2>Every TQ</h2>",
+          "<p>Each TQ links to its TPTP problems: <b>SInE</b> is exactly the problem the provers were "
+          "given (Sigma-rs's SInE selection); <b>KB</b> is the whole knowledge base, by "
+          "<code>include('Axioms/...')</code> (set <code>$TPTP</code> to the directory holding "
+          "<code>Axioms/</code>). A cell gives the prover's time when it proved the TQ (* = no "
+          "checked proof), otherwise its status (T/O = timeout, GaveUp, Error, ...). "
+          "Pink marks a proof of a TQ whose expected answer is no, or one that did not use the "
+          "conjecture.</p>",
+          '<table><tr><th class="l">source</th><th class="l">TQ</th><th>TPTP</th><th>expected</th>'
+          "<th>KB formulas</th><th>axioms given</th>" +
+          "".join(f"<th>{e(PROVER_NAMES.get(b, b))}</th>" for b in provers) + "</tr>"]
+    for (src, tq), v in sorted(by.items()):
+        name = os.path.basename(tq)[:-len(".kif.tq")]
+        files = tptp_files(tptp_root, src, tq) if rel_root else {}
+        links = []
+        for ver, label in (("2", "SInE"), ("1", "KB")):
+            p = files.get(ver)
+            if p and (linked is None or p in linked):
+                links.append(f'<a href="{e(rel_root + "/" + p)}">{label}</a>')
+        any_r = next(iter(v.values()))
+        kbf = next((r["kb"]["formulas"] for r in v.values() if r.get("kb")), None)
+        pax = any_r.get("problem_axioms")
+        h.append(f'<tr class="prob"><td class="l">{e(src)}</td><td class="l">{e(name)}</td>'
+                 f'<td>{" ".join(links) or "-"}</td><td>{e(any_r.get("answer") or "yes")}</td>'
+                 f'<td>{kbf if kbf is not None else "-"}</td><td>{pax if pax is not None else "-"}</td>' +
+                 "".join(_cell(v.get(b), _expects_yes(v)) for b in provers) + "</tr>")
+    h += ["</table>",
+          '<p class="small">Made by <code>tq_batch.py</code> '
+          '(<a href="https://github.com/apease/tq-batch">github.com/apease/tq-batch</a>). '
+          "Layout after CASC's division summaries (tptp.org/CASC).</p>", "</body></html>"]
+    path = os.path.join(run_dir, "leaderboard.html")
+    open(path, "w").write("\n".join(h) + "\n")
+    return path
+
+
+# ------------------------------------------------------------------ retention
+
+def prune_tptp(runs_dir, keep):
+    """Delete the tptp/ archive of every run but the newest `keep` that have one.
+    Returns the run directories pruned."""
+    have = sorted(d for d in os.listdir(runs_dir)
+                  if re.fullmatch(r"\d{8}-\d{6}", d) and os.path.isdir(os.path.join(runs_dir, d, "tptp")))
+    old = have[:-keep] if keep > 0 else []
+    for d in old:
+        shutil.rmtree(os.path.join(runs_dir, d, "tptp"), ignore_errors=True)
+    return old
+
+
+# ------------------------------------------------------------------ publish
+
+def _size(path):
+    return os.path.getsize(path) if os.path.isfile(path) else sum(
+        os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(path) for f in fs)
+
+
+def _git(*args, cwd=None, check=True):
+    return subprocess.run(["git", *args], cwd=cwd, check=check, capture_output=True, text=True)
+
+
+def _owner_repo(url):
+    m = re.search(r"github\.com[:/]([^/]+)/([^/.]+?)(?:\.git)?$", url.strip())
+    return (m.group(1), m.group(2)) if m else (None, None)
+
+
+def disk_usage(owner, repo):
+    """(KB the repository uses, KB all the owner's repositories use), as GitHub
+    reports them, or None when gh cannot tell."""
+    try:
+        run = lambda *a: subprocess.run(["gh", *a], capture_output=True, text=True, check=True).stdout
+        mine = json.loads(run("repo", "view", f"{owner}/{repo}", "--json", "diskUsage"))["diskUsage"]
+        every = json.loads(run("repo", "list", owner, "--limit", "1000", "--json", "diskUsage",
+                               "--jq", "map(.diskUsage)"))
+        return mine, sum(every)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
+        return None
+
+
+def choose_files(tptp_root, by, cap):
+    """The archive files to publish within cap bytes: every TQ's SInE problem
+    first (what the provers were given), then whole-KB problems with the axiom
+    files they include, while they fit.  Returns ({rel path}, bytes, note)."""
+    chosen, used, dropped = set(), 0, {"1": 0, "2": 0}
+    probs = [tptp_files(tptp_root, s, tq) for s, tq in sorted(by)]
+    for ver in ("2", "1"):
+        for files in probs:
+            rel = files.get(ver)
+            if not rel:
+                continue
+            need = [rel]
+            if ver == "1":
+                body = open(os.path.join(tptp_root, rel), errors="replace").read()
+                need += [f"Axioms/{a}" for a in re.findall(r"include\('Axioms/([^']+)'\)", body)]
+            extra = sum(os.path.getsize(os.path.join(tptp_root, p)) for p in need if p not in chosen)
+            if used + extra > cap:
+                dropped[ver] += 1
+                continue
+            chosen.update(need)
+            used += extra
+    note = ""
+    if dropped["2"] or dropped["1"]:
+        note = (f"To stay within the {cap // 2**20} MB publishing cap, {dropped['2']} SInE problems and "
+                f"{dropped['1']} whole-KB problems are not published.")
+    return chosen, used, note
+
+
+def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_CAP, log=print,
+            dry_run=False):
+    """Put RUN's leaderboard, graphs and TPTP problems on repo_dir's GitHub
+    repository's gh-pages branch, as one commit that replaces the branch (so
+    old runs' problems do not pile up in the repository).  Refuses when the
+    site would exceed cap bytes, or when the repository's size on GitHub plus
+    the site would exceed repo_cap bytes.  Returns (ok, message)."""
+    origin = _git("remote", "get-url", "origin", cwd=repo_dir).stdout.strip()
+    owner, repo = _owner_repo(origin)
+    if not owner:
+        return False, f"origin {origin} is not a GitHub repository"
+    tptp_root = os.path.join(run_dir, "tptp")
+    by = _by_tq(rows)
+    site = tempfile.mkdtemp(prefix="tqb-site-")
+    try:
+        graph_files = graphs(site, rows, provers)
+        budget = cap - 4 * 2**20 - sum(_size(os.path.join(site, f)) for f, _ in graph_files)
+        chosen, used, note = (choose_files(tptp_root, by, budget) if os.path.isdir(tptp_root)
+                              else (set(), 0, "This run has no TPTP archive, so no problems are linked."))
+        for rel in chosen:
+            dst = os.path.join(site, "tptp", rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy(os.path.join(tptp_root, rel), dst)
+        if os.path.exists(os.path.join(tptp_root, "README.md")):
+            shutil.copy(os.path.join(tptp_root, "README.md"), os.path.join(site, "tptp", "README.md"))
+        page = leaderboard(site, rows, provers, meta, os.path.join(site, "tptp"), chosen, graph_files)
+        if note:
+            text = open(page).read().replace("<h2>Every TQ</h2>", f"<h2>Every TQ</h2><p>{html.escape(note)}</p>")
+            open(page, "w").write(text)
+        os.rename(page, os.path.join(site, "index.html"))
+        open(os.path.join(site, ".nojekyll"), "w").close()
+        total = _size(site)
+        big = [f for dp, _, fs in os.walk(site) for f in fs if os.path.getsize(os.path.join(dp, f)) > 50 * 2**20]
+        if total > cap or big:
+            return False, f"site is {total / 2**20:.0f} MB (cap {cap / 2**20:.0f} MB); files over 50 MB: {big}"
+        usage = disk_usage(owner, repo)
+        if usage is None:
+            return False, "could not read the repository's size from GitHub (gh repo view)"
+        if usage[0] * 1024 + total > repo_cap:
+            return False, (f"{owner}/{repo} uses {usage[0] / 1024:.0f} MB on GitHub; adding "
+                           f"{total / 2**20:.0f} MB would pass the {repo_cap / 2**20:.0f} MB cap")
+        log(f"site: {total / 2**20:.1f} MB ({len(chosen)} TPTP files, {used / 2**20:.1f} MB); "
+            f"{owner}/{repo} uses {usage[0] / 1024:.1f} MB, all of {owner}'s repositories "
+            f"{usage[1] / 1024:.0f} MB")
+        if dry_run:
+            dst = os.path.join(run_dir, "site")
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(site, dst)
+            return True, f"dry run: site written to {dst}"
+        _git("init", "-q", "-b", "gh-pages", cwd=site)
+        for k in ("user.name", "user.email"):
+            v = _git("config", k, cwd=repo_dir, check=False).stdout.strip()
+            if v:
+                _git("config", k, v, cwd=site)
+        _git("add", "-A", cwd=site)
+        _git("commit", "-q", "-m", f"Results of tq-batch run {meta['stamp']}", cwd=site)
+        _git("push", "-q", "--force", origin, "gh-pages:gh-pages", cwd=site)
+        url = f"https://{owner}.github.io/{repo}/"
+        pages = subprocess.run(["gh", "api", f"repos/{owner}/{repo}/pages"], capture_output=True, text=True)
+        if pages.returncode != 0:
+            subprocess.run(["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/pages",
+                            "-f", "source[branch]=gh-pages", "-f", "source[path]=/"],
+                           capture_output=True, text=True)
+        return True, f"published run {meta['stamp']} to {url}"
+    except subprocess.CalledProcessError as ex:
+        return False, f"git {' '.join(ex.cmd[1:3])} failed: {ex.stderr.strip()[-400:]}"
+    finally:
+        shutil.rmtree(site, ignore_errors=True)
+
+
+# Filled in by tq_batch.py so the names match its report.
+PROVER_NAMES, SHORT = {}, {}

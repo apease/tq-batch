@@ -89,8 +89,11 @@ takes about 20 s.
 | `results.csv` | the same as a table, with each proof's characteristics |
 | `logs/SOURCE__TQ.PROVER.log` | the full output of each run, with its command line |
 | `contradiction.md` | only after a contradiction: the TQ, its files, the command to reproduce it, the cited axioms with file and line, and the whole proof |
+| `tptp/` | every TQ of the run as TPTP problems (see **TPTP archive** below); only the newest three runs keep theirs |
+| `graphs/*.svg` | prover performance by knowledge-base formulas, knowledge-base symbols and problem size, and a cactus graph of TQs proved against time; `report.md` shows them |
+| `leaderboard.html` | the CASC-style results page (see **Leaderboard on github.io** below) |
 
-Each run's `report.md`, `results.csv` and `contradiction.md` are kept in git (see `.gitignore`); the logs, saved problems and `results.jsonl` are not.
+Each run's `report.md`, `results.csv`, `contradiction.md` and `graphs/` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
 
 Statuses: `Thm` = proved with a proof that uses the conjecture; `Thm*` = proved
 with no checkable proof (SUPr prints none; Leo-III's proofs closed by E cite
@@ -194,7 +197,18 @@ three versions of a TQ run one after another, as sources `sine-merge`,
 absolute and quoted.  Run `--make-variants` again after new runs to cover more
 TQs.
 
-## TPTP archive: `--archive DIR`
+## TPTP archive: `runs/STAMP/tptp/`
+
+Every run archives its TQs as TPTP problems in its own `tptp/`, as each TQ
+finishes.  After the run, the `tptp/` of all runs but the newest three are
+deleted (`--keep-tptp N` keeps N; `0` keeps all).  Archiving a TQ takes a few
+seconds (most of it the whole-KB version), and the time budget allows for it;
+`--no-archive` turns it off.  To archive an older run afterwards:
+
+    ./tq_batch.py --archive runs/STAMP/tptp --archive-from runs/STAMP
+
+`--archive DIR` writes to DIR instead, and DIR is never pruned:
+
 
     ./tq_batch.py --archive DIR [--archive-from RUN_DIR ...] [--archive-limit N]
     ./tq_batch.py --budget 8h --archive DIR          # archive each TQ as it runs
@@ -218,6 +232,37 @@ source), the TQ's comments as `% English`, its source path and `% Status`
 `--include DIR`, so the includes resolve.  Without `--budget` nothing is
 proved: the TQs of every source (or of the `--archive-from` runs) are archived,
 about 2 s each on a Merge + MILO knowledge base.
+
+## Leaderboard on github.io: `--publish`
+
+    ./tq_batch.py --publish                    # runs/latest
+    ./tq_batch.py --publish runs/STAMP --dry-run   # build it in runs/STAMP/site, push nothing
+    ./tq_batch.py --budget 8h --publish        # publish the new run when it finishes
+
+Every run writes `leaderboard.html`, laid out like CASC's division summaries
+(tptp.org/CASC): a table for all TQs and one per source, provers ranked by TQs
+solved (1st, 2nd and 3rd place in blue, green and yellow), with rows
+`Solved/N` (TQs expected yes that it proved), `Solutions/N` (of those, proofs
+checked to use the conjecture), the average time over solved TQs and
+`Wrong/M` (TQs expected no that it proved).  Then the graphs, and one row per
+TQ, with each prover's time or status and links to its SInE and whole-KB TPTP
+problems.
+
+`--publish` pushes the page, its graphs and the run's TPTP problems to the
+repository's `gh-pages` branch as a single commit that replaces the branch, so
+older runs' problems do not pile up in the repository, and turns on GitHub
+Pages for it the first time: https://apease.github.io/tq-batch/.  It keeps
+well under GitHub's limits (1 GB per Pages site, repositories ideally under 1
+GB, files under 100 MB):
+
+- the site is capped at `--site-cap` (250 MB).  Every TQ's SInE problem (what
+  the provers were given) goes in first, then whole-KB problems with the axiom
+  files they include, while they fit; the page says how many were left out.
+- it refuses to push when the repository's size on GitHub (`gh repo view
+  --json diskUsage`) plus the site would pass `--repo-cap` (500 MB), or when
+  any file is over 50 MB.
+
+Pushing needs `git push` access to `origin`; turning on Pages needs `gh`.
 
 ## Comparing two runs: `--tq-list` and `--compare`
 

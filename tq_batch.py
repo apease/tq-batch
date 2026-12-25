@@ -54,6 +54,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tqkb  # noqa: E402
+import tqsite  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
@@ -75,6 +76,8 @@ SELECTION_TEXT = {
               "relevance filter) select their own axioms; embedded Vampire (SInE off inside "
               "Sigma-rs), SUPr, cvc5 and iProver get the whole KB"}
 VARIANTS = ("merge", "milo", "all")
+tqsite.PROVER_NAMES.update(PROVER_NAMES)
+tqsite.SHORT.update(SHORT)
 
 
 # ------------------------------------------------------------------ helpers
@@ -1315,6 +1318,11 @@ def write_report(run_dir, rows, provers, meta):
             str(sum(1 for v in tqs if v.get(b, {}).get("verdict") == "ok")) for b in provers) + " |")
     lines += feature_section(by, provers)
     lines += size_section(by, provers)
+    graph_files = tqsite.graphs(run_dir, rows, provers)
+    if graph_files:
+        lines += ["", "### Graphs", "", tqsite.GRAPH_NOTE, ""]
+        for f, cap in graph_files:
+            lines += [f"![{cap}]({f})", ""]
     lines += variant_section(by, provers)
     tqc = [r for r in rows if r["status"] == "TQContradiction"]
     if tqc:
@@ -1343,6 +1351,7 @@ def write_report(run_dir, rows, provers, meta):
     lines.append("")
     with open(os.path.join(run_dir, "report.md"), "w") as fh:
         fh.write("\n".join(lines))
+    tqsite.leaderboard(run_dir, rows, provers, meta, graph_files=graph_files)
     with open(os.path.join(run_dir, "results.csv"), "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["source", "tq", "backend", "status", "seconds", "proof", "expected", "verdict"]
@@ -1811,6 +1820,26 @@ def archive_only(args, sources, source_for, kb_files, cache):
     return 0 if n else 1
 
 
+def publish_run(run_dir, args):
+    """--publish: push a finished run's leaderboard to github.io."""
+    run_dir = os.path.realpath(run_dir)
+    rows = [json.loads(l) for l in open(os.path.join(run_dir, "results.jsonl")) if l.strip()]
+    if not rows:
+        log(f"publish: no results in {run_dir}")
+        return 1
+    recover_kb(rows, os.path.join(HERE, "cache"))
+    provers = list(dict.fromkeys(r["backend"] for r in rows))
+    old = open(os.path.join(run_dir, "report.md")).read() if os.path.exists(os.path.join(run_dir, "report.md")) else ""
+    m = re.search(r"Started (\S+ \S+), finished (\S+ \S+);", old)
+    meta = {"stamp": os.path.basename(run_dir), "start": m.group(1) if m else "?",
+            "end": m.group(2) if m else "?",
+            "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma")}
+    ok, msg = tqsite.publish(run_dir, rows, provers, meta, HERE, cap=int(args.site_cap * 2**20),
+                             repo_cap=int(args.repo_cap * 2**20), log=log, dry_run=args.dry_run)
+    log(("" if ok else "publish refused: ") + msg)
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -1859,9 +1888,26 @@ def main():
                          "(Sigma-rs sends the whole KB, --full-kb, and each prover that can selects "
                          "its own: Vampire's portfolio, E's --auto, Leo-III's relevance filter)")
     ap.add_argument("--archive", metavar="DIR",
-                    help="also write each TQ to DIR as TPTP problems with shared axiom files "
-                         "(like the TPTP library).  Without --budget, archive the TQs of the "
-                         "sources (or of --archive-from runs) without proving them, and exit")
+                    help="write each TQ to DIR as TPTP problems with shared axiom files (like the "
+                         "TPTP library; default: the run's own tptp/).  Without --budget, archive "
+                         "the TQs of the sources (or of --archive-from runs) without proving them, "
+                         "and exit")
+    ap.add_argument("--no-archive", action="store_true", help="do not archive the run's TQs as TPTP")
+    ap.add_argument("--keep-tptp", type=int, default=3, metavar="N",
+                    help="after a run, delete the tptp/ archives of all runs but the newest N "
+                         "(default 3; 0 keeps all)")
+    ap.add_argument("--publish", metavar="RUN_DIR", nargs="?", const="",
+                    help="put a run's leaderboard, graphs and TPTP problems on the repository's "
+                         "gh-pages branch (github.io).  With --budget: the new run, when it "
+                         "finishes.  Alone: RUN_DIR (default runs/latest), and exit")
+    ap.add_argument("--site-cap", type=float, default=tqsite.SITE_CAP / 2**20, metavar="MB",
+                    help="largest site --publish may push (default %(default).0f MB; problems that "
+                         "do not fit are left unlinked)")
+    ap.add_argument("--repo-cap", type=float, default=tqsite.REPO_CAP / 2**20, metavar="MB",
+                    help="--publish refuses when the repository's size on GitHub plus the site "
+                         "would pass this (default %(default).0f MB)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="with --publish: build the site in RUN_DIR/site instead of pushing it")
     ap.add_argument("--archive-from", metavar="RUN_DIR", action="append", default=[],
                     help="with --archive and no --budget: archive the TQs of these runs")
     ap.add_argument("--archive-limit", type=int, help="with --archive and no --budget: at most N TQs")
@@ -1882,6 +1928,8 @@ def main():
         sys.exit(rewrite_report(expand(args.report), [expand(d) for d in args.add_from]))
     if args.compare:
         sys.exit(compare_runs(*[expand(d) for d in args.compare]))
+    if args.publish is not None and args.budget is None:
+        sys.exit(publish_run(expand(args.publish or os.path.join(args.out, "latest")), args))
     if args.budget is None and not args.list and args.make_variants is None and not args.archive \
             and not args.compare:
         ap.error("--budget is required")
@@ -1971,7 +2019,9 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
 
-    archive = Archive(expand(args.archive), args.sumo) if args.archive else None
+    archive = None if args.no_archive else Archive(
+        expand(args.archive) if args.archive else os.path.join(run_dir, "tptp"), args.sumo)
+    arch_secs = []        # seconds each archived TQ took, so the budget allows for it
     pending = []          # siblings of a grouped TQ, run right after it
     fixed = read_tq_list(expand(args.tq_list), sources, source_for) if args.tq_list else None
     if fixed is not None:
@@ -2005,7 +2055,8 @@ def main():
             meta = tq_meta(tq)
             limit = min(meta["time"] or args.timeout, args.max_timeout)
             elapsed = time.time() - start
-            if elapsed + limit + 30 > args.budget:
+            arch_est = max(arch_secs[-20:]) if arch_secs else 0
+            if elapsed + limit + 30 + arch_est > args.budget:
                 # Too long for what is left: leave it for another night and try
                 # others; stop when nothing picked in a while fits.
                 misses += 1
@@ -2063,11 +2114,13 @@ def main():
             for th in threads:
                 th.join()
             if archive:
+                t0 = time.time()
                 try:
                     archive.add(label, tq, meta, db, files, lang,
                                 tptp if ext and args.selection == "sigma" else None)
                 except Exception as e:        # an archive failure must not stop the run
                     log(f"  archive: {name}: {e}")
+                arch_secs.append(time.time() - t0)
             contra = None
             query = tq_query(tq)
             for b in provers:
@@ -2102,6 +2155,13 @@ def main():
                       "selection": args.selection})
         jsonl.close()
         log(f"done: {reason}; {len({r['tq'] for r in rows})} TQs; report {os.path.join(run_dir, 'report.md')}")
+        if archive and arch_secs:
+            log(f"TPTP archive: {archive.root} ({len(arch_secs)} TQs, {fmt_dur(sum(arch_secs))})")
+        pruned = tqsite.prune_tptp(args.out, args.keep_tptp)
+        if pruned:
+            log(f"deleted the TPTP archives of older runs: {', '.join(pruned)}")
+    if args.publish is not None and rows:
+        publish_run(run_dir, args)
     sys.exit(status)
 
 
