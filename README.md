@@ -22,7 +22,7 @@ nohup ./tq_batch.py --budget 8h > runs/nohup.out 2>&1 &
 Or every weeknight at 22:00 (`crontab -e`):
 
 ```
-0 22 * * 1-5 cd $HOME/workspace/tq-batch && ./tq_batch.py --budget 9h > runs/cron.out 2>&1
+0 22 * * 1-5 cd $HOME/workspace/tq-batch && ./tq_batch.py --budget 9h --publish > runs/cron.out 2>&1
 ```
 
 ## Provers
@@ -35,7 +35,7 @@ Or every weeknight at 22:00 (`crontab -e`):
 | `cvc5` | cvc5 (CASC package, `~/Programs/CVC5/cvc5---*`) | on `sumo translate --test` output: converted to SMT2 with every assertion named after its TPTP formula, then the package's own strategy schedule (`do_THM_NAR`, or `do_THM_ARI` for TFF with arithmetic) | the unsat core contains the conjecture |
 | `iprover` | iProver (`iproveropt`, PATH or `~/workspace/iprover`) | on the same TPTP problem | the proof has a `negated_conjecture` step |
 | `leo3` | Leo-III (newest `leo3*.jar` in `~/Programs/LEO-III-STC` or `~/workspace/Leo-III`, or `--leo3`; needs `java`) | on the same TPTP problem, with E as its first-order back end (`-a e=...`) and its own axiom selection off (`--noaxiomselection`) | the proof has a `negated_conjecture` step, but only when Leo-III found the proof itself: when E closed it, the proof cites every clause handed to E, so it is reported unchecked (`Thm*`) |
-| `subprocess` | Vampire on PATH (not in the default list) | `sumo test --backend subprocess` | proof has a `negated_conjecture` step |
+| `subprocess` | standalone Vampire, the `vampire` on PATH | `sumo test --backend subprocess`: Sigma-rs's problem and SInE selection, Vampire's default strategy (its CASC portfolio with `--selection prover`) | proof has a `negated_conjecture` step |
 | `tha` | THA-Vampire, Vampire with THF arithmetic (`vampire-tha` on PATH, or `--tha-vampire`) | `sumo test --backend tha` with a sumo that has that backend (`--sumo-tha`, default `~/workspace/sigma-rs-tha/target/release/sumo`): THF with THF arithmetic, Vampire's portfolio, whatever `--lang` says | none yet: `sumo test` prints no proof for Vampire's portfolio output, so its proofs are reported unchecked (`Thm*`) |
 
 Leo-III gets a copy of the problem with each negated equality written
@@ -151,7 +151,7 @@ that can select axioms does so itself:
 
 | prover | its own selection |
 |---|---|
-| Vampire, standalone (`subprocess`, added automatically in this mode when `vampire` is on PATH) | yes: its CASC portfolio (`--vampire-portfolio`), whose strategies apply SInE |
+| Vampire, standalone (`subprocess`) | yes: its CASC portfolio (`--vampire-portfolio`), whose strategies apply SInE |
 | E | yes: Sigma-rs runs it with `--auto`, which includes `--sine=Auto` |
 | Leo-III | yes: its relevance filter (`--noaxiomselection` is dropped) |
 | Vampire, embedded | no: Sigma-rs runs it with `sine_selection off` |

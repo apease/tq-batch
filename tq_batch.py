@@ -1846,9 +1846,9 @@ def main():
     ap.add_argument("--budget", type=parse_duration,
                     help="total testing time, e.g. 8h, 90m, 2h30m")
     ap.add_argument("--sources", default=os.path.join(HERE, "sources.conf"))
-    ap.add_argument("--provers", default="embedded,e,native,cvc5,iprover,leo3,tha",
-                    help="comma list of provers to try (default: embedded,e,native,cvc5,iprover,leo3,tha; "
-                         "add subprocess for Vampire on PATH); unavailable ones are skipped")
+    ap.add_argument("--provers", default="embedded,subprocess,e,native,cvc5,iprover,leo3,tha",
+                    help="comma list of provers to try (default: embedded,subprocess,e,native,cvc5,iprover,leo3,tha; "
+                         "subprocess is Vampire on PATH); unavailable ones are skipped")
     ap.add_argument("--tha-vampire", default=shutil.which("vampire-tha"),
                     help="THA-Vampire, the Vampire build with THF arithmetic (default: vampire-tha on PATH)")
     ap.add_argument("--sumo-tha", help="a sumo with the tha backend (default: "
