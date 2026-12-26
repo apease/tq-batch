@@ -310,7 +310,8 @@ def machine_rows(m):
     same = {}
     for label, s in m.get("storage", {}).items():
         kind = " ".join(x for x in (s.get("kind"), s.get("fstype")) if x) or "unknown"
-        same.setdefault(f"{kind}, {_bytes(s.get('total'))}, {_bytes(s.get('free'))} free", []).append(label)
+        free = f", {_bytes(s['free'])} free" if s.get("free") is not None else ""
+        same.setdefault(f"{kind}, {_bytes(s.get('total'))}{free}", []).append(label)
     rows += [(f"Storage ({', '.join(labels)})", text) for text, labels in same.items()]
     s = m.get("slurm")
     if s:
@@ -320,7 +321,7 @@ def machine_rows(m):
     o = m.get("os", {})
     os_text = ", ".join(x for x in (o.get("name"), o.get("kernel"), o.get("arch"),
                                      o.get("python") and f"Python {o['python']}") if x)
-    return rows + ([("OS", os_text)] if os_text else [])
+    return rows + ([("OS", os_text)] if os_text else []) + ([("Note", m["note"])] if m.get("note") else [])
 
 
 def _anchor(kind, key):
