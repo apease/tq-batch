@@ -9,5 +9,6 @@ runs/2*/*
 !runs/2*/contradiction.md
 !runs/2*/comparison.md
 !runs/2*/graphs/
+!runs/2*/machine.json
 __pycache__/
 *.pyc

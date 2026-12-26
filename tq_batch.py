@@ -107,6 +107,114 @@ def expand(p):
     return os.path.abspath(os.path.expanduser(p))
 
 
+# ------------------------------------------------------------------ machine
+
+def _read(path):
+    try:
+        with open(path) as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _cpu():
+    model, sockets, cores, mhz = None, set(), set(), []
+    phys = None
+    for line in _read("/proc/cpuinfo").splitlines():
+        key, _, val = (s.strip() for s in line.partition(":"))
+        if key in ("model name", "Processor") and not model:
+            model = val
+        elif key == "physical id":
+            phys = val
+            sockets.add(val)
+        elif key == "core id":
+            cores.add((phys, val))
+        elif key == "cpu MHz":
+            mhz.append(float(val))
+    max_khz = _read("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").strip()
+    try:
+        usable = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        usable = None
+    return {"model": model or "unknown", "sockets": len(sockets) or None,
+            "cores": len(cores) or None, "threads": os.cpu_count(), "usable": usable,
+            "max_mhz": int(max_khz) // 1000 if max_khz.isdigit() else (round(max(mhz)) if mhz else None)}
+
+
+def _memory():
+    info = {}
+    for line in _read("/proc/meminfo").splitlines():
+        key, _, val = line.partition(":")
+        if key in ("MemTotal", "MemAvailable") and val.split():
+            info[key] = int(val.split()[0]) * 1024
+    return {"total": info.get("MemTotal"), "available": info.get("MemAvailable")}
+
+
+def _block_kind(dev):
+    """'SSD', 'HDD' or None for the block device holding a mount (a partition's parent disk)."""
+    name = os.path.basename(os.path.realpath(dev)) if dev.startswith("/dev/") else ""
+    if not name:
+        return None
+    sys_dir = os.path.realpath(f"/sys/class/block/{name}")
+    for d in (sys_dir, os.path.dirname(sys_dir)):
+        rota = _read(os.path.join(d, "queue", "rotational")).strip()
+        if rota:
+            return "HDD" if rota == "1" else "SSD"
+    return None
+
+
+def _storage(path):
+    """File-system type, size, free space and disk kind for the file system holding path."""
+    path = os.path.realpath(path)
+    best = ("", "", "")
+    for line in _read("/proc/mounts").splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        dev, mnt, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
+        if (path == mnt or path.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best[1]):
+            best = (dev, mnt, fstype)
+    try:
+        st = os.statvfs(path)
+        total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+    except OSError:
+        total = free = None
+    return {"fstype": best[2] or None, "kind": _block_kind(best[0]), "total": total, "free": free}
+
+
+def _os_name():
+    for line in _read("/etc/os-release").splitlines():
+        if line.startswith("PRETTY_NAME="):
+            return line.split("=", 1)[1].strip().strip('"')
+    return None
+
+
+def machine_info(dirs):
+    """The hardware and OS a run uses: CPU, memory, the storage holding each of dirs
+    ({label: path}), and the Slurm allocation when there is one.  No host or device
+    names, since reports are published."""
+    u = os.uname()
+    info = {"cpu": _cpu(), "memory": _memory(),
+            "storage": {label: _storage(p) for label, p in dirs.items() if os.path.exists(p)},
+            "os": {"name": _os_name() or u.sysname, "kernel": f"{u.sysname} {u.release}",
+                   "arch": u.machine, "python": ".".join(map(str, sys.version_info[:3]))}}
+    if os.environ.get("SLURM_JOB_ID"):
+        mem = os.environ.get("SLURM_MEM_PER_NODE")
+        info["slurm"] = {"partition": os.environ.get("SLURM_JOB_PARTITION"),
+                         "cpus": os.environ.get("SLURM_CPUS_PER_TASK") or os.environ.get("SLURM_CPUS_ON_NODE"),
+                         "mem": int(mem) * 2**20 if mem and mem.isdigit() else None}
+    return info
+
+
+def load_machine(run_dir):
+    """The machine.json a run recorded, or None for runs from before it was recorded."""
+    try:
+        with open(os.path.join(run_dir, "machine.json")) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 # ------------------------------------------------------------------ sources
 
 class Source:
@@ -1249,7 +1357,8 @@ def rewrite_report(run_dir, add_from=()):
     meta = {"stamp": stamp, "start": m.group(1) if m else "?", "end": m.group(2) if m else "?",
             "budget": parse_duration(m.group(3)) if m else 0, "used": parse_duration(m.group(4)) if m else 0,
             "reason": reason.group(1) if reason else "?",
-            "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma")}
+            "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma"),
+            "machine": load_machine(run_dir)}
     write_report(run_dir, rows, provers, meta)
     with open(os.path.join(run_dir, "results.jsonl"), "w") as fh:
         for r in rows:
@@ -1293,6 +1402,12 @@ def cell(r):
     return s
 
 
+def machine_section(meta):
+    """report.md's table of the machine the run used ([] for runs that did not record it)."""
+    rows = tqsite.machine_rows(meta.get("machine"))
+    return (["", "## Machine", "", "| | |", "|---|---|"] + [f"| {k} | {v} |" for k, v in rows]) if rows else []
+
+
 def write_report(run_dir, rows, provers, meta):
     by = {}
     for r in rows:
@@ -1302,7 +1417,8 @@ def write_report(run_dir, rows, provers, meta):
              f"used {fmt_dur(meta['used'])}.  {len(by)} TQs, provers: "
              + ", ".join(PROVER_NAMES.get(b, b) for b in provers) + ".", "",
              f"Stopped because: {meta['reason']}."] + added_note(rows) + [
-             "", f"Axiom selection: {SELECTION_TEXT[meta.get('selection', 'sigma')]}.", "", "## Summary", "",
+             "", f"Axiom selection: {SELECTION_TEXT[meta.get('selection', 'sigma')]}."] + machine_section(meta) + [
+             "", "## Summary", "",
              "| prover | runs | agree with expected answer | proved | proved, unverified | "
              "not proved | wrong verdict | KB contradictions | TQ contradictions |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -1840,7 +1956,8 @@ def publish_run(run_dir, args):
     m = re.search(r"Started (\S+ \S+), finished (\S+ \S+);", old)
     meta = {"stamp": os.path.basename(run_dir), "start": m.group(1) if m else "?",
             "end": m.group(2) if m else "?",
-            "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma")}
+            "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma"),
+            "machine": load_machine(run_dir)}
     ok, msg = tqsite.publish(run_dir, rows, provers, meta, HERE, cap=int(args.site_cap * 2**20),
                              repo_cap=int(args.repo_cap * 2**20), log=log, dry_run=args.dry_run)
     log(("" if ok else "publish refused: ") + msg)
@@ -1990,6 +2107,10 @@ def main():
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = os.path.join(args.out, stamp)
     os.makedirs(os.path.join(run_dir, "logs"))
+    machine = machine_info({"runs": run_dir, "KB cache": CACHE, "scratch": tempfile.gettempdir()})
+    with open(os.path.join(run_dir, "machine.json"), "w") as fh:
+        json.dump(machine, fh, indent=1)
+    log("machine: " + "; ".join(f"{k} {v}" for k, v in tqsite.machine_rows(machine)))
     latest = os.path.join(args.out, "latest")
     if os.path.islink(latest) or not os.path.exists(latest):
         if os.path.islink(latest):
@@ -2159,7 +2280,7 @@ def main():
                      {"stamp": stamp, "start": datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H:%M"),
                       "end": datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"),
                       "budget": args.budget, "used": end - start, "reason": reason,
-                      "selection": args.selection})
+                      "selection": args.selection, "machine": machine})
         jsonl.close()
         log(f"done: {reason}; {len({r['tq'] for r in rows})} TQs; report {os.path.join(run_dir, 'report.md')}")
         if archive and arch_secs:

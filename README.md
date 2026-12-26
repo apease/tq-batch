@@ -84,7 +84,7 @@ takes about 20 s.
 
 | file | contents |
 |---|---|
-| `report.md` | summary per prover, per source and per proof characteristic, each prover's own proofs, then one row per TQ with each prover's result |
+| `report.md` | the machine the run used, then a summary per prover, per source and per proof characteristic, each prover's own proofs, then one row per TQ with each prover's result |
 | `results.jsonl` | one line per TQ and prover, written as each finishes (survives a crash) |
 | `results.csv` | the same as a table, with each proof's characteristics |
 | `logs/SOURCE__TQ.PROVER.log` | the full output of each run, with its command line |
@@ -92,8 +92,9 @@ takes about 20 s.
 | `tptp/` | every TQ of the run as TPTP problems (see **TPTP archive** below); only the newest three runs keep theirs |
 | `graphs/*.svg` | prover performance by knowledge-base formulas, knowledge-base symbols and problem size, and a cactus graph of TQs proved against time; `report.md` shows them |
 | `leaderboard.html` | the CASC-style results page (see **Leaderboard on github.io** below) |
+| `machine.json` | the computer the run used: CPU model, sockets, cores, threads and top clock speed, the CPUs the run may use, memory (total and free at the start), the type, size and free space of the file systems holding the run, the KB cache and the scratch directory, the OS, and the Slurm allocation when there is one.  Host and device names are left out, since reports are published.  `report.md` and the leaderboard show it |
 
-Each run's `report.md`, `results.csv`, `contradiction.md` and `graphs/` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
+Each run's `report.md`, `results.csv`, `contradiction.md`, `machine.json` and `graphs/` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
 
 Statuses: `Thm` = proved with a proof that uses the conjecture; `Thm*` = proved
 with no checkable proof (SUPr prints none; Leo-III's proofs closed by E cite

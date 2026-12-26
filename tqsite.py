@@ -280,6 +280,49 @@ CATEGORIES = {
 }
 
 
+def _bytes(n):
+    if n is None:
+        return "?"
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KiB") or n >= 100 else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def _count(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def machine_rows(m):
+    """[(label, text)] describing a run's machine (from machine.json); [] when not recorded."""
+    if not m:
+        return []
+    c, mem = m.get("cpu", {}), m.get("memory", {})
+    parts = [_count(c[k], w) for k, w in (("sockets", "socket"), ("cores", "core"), ("threads", "thread"))
+             if c.get(k)]
+    if c.get("max_mhz"):
+        parts.append(f"up to {c['max_mhz'] / 1000:.2f} GHz")
+    if c.get("usable") and c["usable"] != c.get("threads"):
+        parts.append(f"{c['usable']} usable by this run")
+    rows = [("CPU", c.get("model", "unknown") + (f" ({', '.join(parts)})" if parts else "")),
+            ("Memory", _bytes(mem.get("total"))
+             + (f" ({_bytes(mem['available'])} free at the start)" if mem.get("available") else ""))]
+    same = {}
+    for label, s in m.get("storage", {}).items():
+        kind = " ".join(x for x in (s.get("kind"), s.get("fstype")) if x) or "unknown"
+        same.setdefault(f"{kind}, {_bytes(s.get('total'))}, {_bytes(s.get('free'))} free", []).append(label)
+    rows += [(f"Storage ({', '.join(labels)})", text) for text, labels in same.items()]
+    s = m.get("slurm")
+    if s:
+        rows.append(("Slurm", ", ".join(x for x in (
+            s.get("partition") and f"partition {s['partition']}", s.get("cpus") and f"{s['cpus']} CPUs",
+            s.get("mem") and f"{_bytes(s['mem'])} memory") if x) or "yes"))
+    o = m.get("os", {})
+    os_text = ", ".join(x for x in (o.get("name"), o.get("kernel"), o.get("arch"),
+                                     o.get("python") and f"Python {o['python']}") if x)
+    return rows + ([("OS", os_text)] if os_text else [])
+
+
 def _anchor(kind, key):
     return f"{kind}-{re.sub(r'[^A-Za-z0-9]+', '-', key)}"
 
@@ -381,6 +424,8 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          f"<p>SUMO test questions (TQs) translated to TPTP by Sigma-rs and given to each prover. "
          f"Started {e(meta.get('start', '?'))}, finished {e(meta.get('end', '?'))}; {len(by)} TQs. "
          f"{e(sel.get(meta.get('selection', 'sigma'), ''))}</p>",
+         *([f"<p><b>Machine</b>: " + "; ".join(f"{e(k)} {e(v)}" for k, v in machine_rows(meta.get("machine")))
+            + ".</p>"] if meta.get("machine") else []),
          '<hr><span class="key">Colour key: <span style="background-color:SKYBLUE">1st place</span>'
          '<span style="background-color:LIME">2nd place</span>'
          '<span style="background-color:YELLOW">3rd place</span></span><hr>',
