@@ -265,6 +265,49 @@ GB, files under 100 MB):
 
 Pushing needs `git push` access to `origin`; turning on Pages needs `gh`.
 
+## Running on hamming (the fsg partition)
+
+`hamming/` installs tq-batch and its provers on NPS's hamming cluster and runs
+it nightly on the fsg node (compute-3-12: 256 CPUs, 1.5 TB of memory) as a
+Slurm job.  hamming's nodes run CentOS 7, whose glibc (2.17) is too old for
+binaries built on a current laptop, so the provers are built there, with
+conda-forge compilers that target glibc 2.17.
+
+| file | what it does |
+|---|---|
+| `hamming/install.sh` | `fetch` (needs internet): a conda environment from `hamming/environment.yml`, Rust (rustup), OCaml (opam) for iProver, and clones of sumo, the test projects, Sigma-rs (`main`, and `feat/thf-arith` for THA-Vampire), Vampire, THA-Vampire and iProver.  `build` (offline): `sumo`, its THA build, Vampire, THA-Vampire and iProver.  `check`: runs one TQ on every prover and lists what is missing.  No argument does all three |
+| `hamming/stage.sh` | run on the laptop: copies what cannot be downloaded (cvc5's CASC package, Leo-III's jar, E, the THA test corpus) and `config.xml`, with the laptop's home directory replaced by hamming's |
+| `hamming/env.sh` | sourced before running tq-batch: activates the environment and puts the knowledge-base cache (`$TQB_CACHE`) and the provers' scratch files (`$TMPDIR`) on the node's local disk |
+| `hamming/tq-batch.sbatch` | a night's run on fsg (16 CPUs, 96 GB, 10 hours, `--budget 9h`); it queues the next weeknight's run at 22:00 before it starts |
+
+Home directories on hamming are small, so `~/workspace`, `~/Programs` and
+`~/.sigmakee` are links into `/data/$USER`, which is backed up.  Setup, once:
+
+```bash
+# on hamming's submit node (ssh USER@SUBMIT-NODE)
+git clone https://github.com/apease/tq-batch /data/$USER/workspace/tq-batch
+srun --partition=fsg --cpus-per-task=64 --mem=64G --time=6:00:00 --pty bash
+/data/$USER/workspace/tq-batch/hamming/install.sh fetch
+/data/$USER/workspace/tq-batch/hamming/install.sh build
+```
+
+The first build takes an hour or more (opam compiles Z3 for iProver).  If fsg
+cannot reach the internet, run `install.sh fetch` on the submit node instead
+and only `build` on fsg.  Then, on the laptop and back on hamming:
+
+```bash
+hamming/stage.sh USER@SUBMIT-NODE                 # laptop
+~/workspace/tq-batch/hamming/install.sh check     # hamming, inside srun
+sbatch --begin=22:00 ~/workspace/tq-batch/hamming/tq-batch.sbatch
+```
+
+`squeue --me` shows the queued run, `scancel --name=tq-batch` stops the
+chain, and each night's log is in `/data/$USER/tq-batch-logs/`.  To publish
+each run to github.io from hamming, run `gh auth login` once and submit with
+`sbatch --export=ALL,TQB_PUBLISH=1 ...`.  Settings such as `TQB_DATA`,
+`SUMO_BRANCH` and `VAMPIRE_REF` are described at the top of `install.sh`; the
+first run saves them in `~/.tq-batch.conf`.
+
 ## Comparing two runs: `--tq-list` and `--compare`
 
     ./tq_batch.py --budget 6h --selection prover --no-halt          # run B: random TQs

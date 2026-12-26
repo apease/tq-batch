@@ -1,0 +1,28 @@
+# Conda environment for tq-batch on hamming (hamming/install.sh creates it).
+# Compilers come from conda-forge so the provers build against glibc 2.17
+# and run on hamming's CentOS 7 nodes; Rust comes from rustup.
+name: tq-batch
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.9
+  - c-compiler
+  - cxx-compiler
+  - gcc
+  - gxx
+  - sysroot_linux-64=2.17
+  - cmake>=3.20
+  - make
+  - patch
+  - m4
+  - pkg-config
+  - openssl
+  - zlib
+  - gmp
+  - git
+  - gh
+  - openjdk>=17
+  - opam
+  - rsync
+  - unzip
+  - bzip2

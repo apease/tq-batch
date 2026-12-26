@@ -58,6 +58,8 @@ import tqsite  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
+# Built knowledge bases; $TQB_CACHE moves them (e.g. to a compute node's local disk).
+CACHE = os.environ.get("TQB_CACHE") or os.path.join(HERE, "cache")
 SHORT = {"Theorem": "Thm", "Unsatisfiable": "Unsat", "ContradictoryAxioms": "CONTRA",
          "TQContradiction": "TQ-CONTRA",
          "CounterSatisfiable": "CSat", "Satisfiable": "Sat", "Timeout": "T/O",
@@ -422,8 +424,13 @@ def resolve_files(tq, names, source, kbpath):
     stop = os.path.join(HOME, "workspace")
     out = []
     for name in names:
-        if os.path.isabs(expand(name)) and os.path.exists(expand(name)):
-            out.append(expand(name)); continue
+        if os.path.isabs(expand(name)):
+            # Variants name files by absolute path; on another machine the
+            # same tree is under that machine's home directory.
+            here = next((p for p in (expand(name), re.sub(r"^/home/[^/]+", HOME, expand(name)))
+                         if os.path.exists(p)), None)
+            if here:
+                out.append(here); continue
         cands = []
         if root:
             cands.append(os.path.join(root, name))
@@ -950,7 +957,7 @@ def compare_runs(run_a, run_b):
     runs = []
     for d in (run_a, run_b):
         rows = [json.loads(l) for l in open(os.path.join(d, "results.jsonl")) if l.strip()]
-        recover_kb(rows, os.path.join(HERE, "cache"))
+        recover_kb(rows, CACHE)
         by = {}
         for r in rows:
             by.setdefault(r["tq"], {"source": r["source"]})[r["backend"]] = r
@@ -1228,7 +1235,7 @@ def rewrite_report(run_dir, add_from=()):
         return "no results in " + run_dir
     if add_from:
         add_runs(run_dir, rows, add_from)
-    recover_kb(rows, os.path.join(HERE, "cache"))
+    recover_kb(rows, CACHE)
     queries = {}
     for r in rows:
         if r["tq"] not in queries:
@@ -1827,7 +1834,7 @@ def publish_run(run_dir, args):
     if not rows:
         log(f"publish: no results in {run_dir}")
         return 1
-    recover_kb(rows, os.path.join(HERE, "cache"))
+    recover_kb(rows, CACHE)
     provers = list(dict.fromkeys(r["backend"] for r in rows))
     old = open(os.path.join(run_dir, "report.md")).read() if os.path.exists(os.path.join(run_dir, "report.md")) else ""
     m = re.search(r"Started (\S+ \S+), finished (\S+ \S+);", old)
@@ -1941,7 +1948,7 @@ def main():
     for s in sources:
         s.scan()
     config_files = None
-    cache = KBCache(args.sumo, os.path.join(HERE, "cache"))
+    cache = KBCache(args.sumo, CACHE)
 
     def kb_files(tq, meta, src):
         """The knowledge-base files for a TQ, or (None, why)."""
