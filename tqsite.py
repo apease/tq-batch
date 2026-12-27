@@ -344,7 +344,7 @@ SYSTEMS = {
              "its first-order back end. Proofs E closes cite every clause, so they are not checked."),
     "tha": ("https://github.com/apease/vampire/tree/thf-arith", "THA-Vampire: a Vampire build "
             "that handles arithmetic in THF (higher-order) input, run with its portfolio on "
-            "Sigma-rs's THF translation. Its proofs are not checked yet."),
+            "Sigma-rs's THF translation. Its proofs are checked for the negated conjecture."),
 }
 SINE_TEXT = ("TQs some run proved, rewritten to load {}, to show how axiom selection copes when "
              "most of the knowledge base is irrelevant.")
