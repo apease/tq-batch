@@ -29,6 +29,11 @@ SINE_GRAPH = ("sine-versions", "TQs proved: Merge only, Merge + MILO, all ontolo
 # GitHub Pages allows a 1 GB site and recommends repositories under 1 GB; stay
 # well under both.
 SITE_CAP = 250 * 2**20
+# A large site's push can stall over HTTPS: send it with a known length, give up
+# on a connection that stays under 10 KB/s for a minute, and try again.
+PUSH_TRIES = 3
+PUSH_OPTS = ("-c", f"http.postBuffer={SITE_CAP * 2}", "-c", "http.lowSpeedLimit=10000",
+             "-c", "http.lowSpeedTime=60")
 REPO_CAP = 500 * 2**20
 
 
@@ -945,7 +950,14 @@ def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_
                 _git("config", k, v, cwd=site)
         _git("add", "-A", cwd=site)
         _git("commit", "-q", "-m", f"Results of tq-batch run {meta['stamp']}", cwd=site)
-        _git("push", "-q", "--force", origin, "gh-pages:gh-pages", cwd=site)
+        for attempt in range(1, PUSH_TRIES + 1):
+            pushed = subprocess.run(["git", *PUSH_OPTS, "push", "-q", "--force", origin, "gh-pages:gh-pages"],
+                                    cwd=site, capture_output=True, text=True)
+            if pushed.returncode == 0:
+                break
+            log(f"push {attempt} of {PUSH_TRIES} failed: {pushed.stderr.strip()[-300:]}")
+        else:
+            return False, f"git push failed {PUSH_TRIES} times; the published site is unchanged"
         url = f"https://{owner}.github.io/{repo}/"
         pages = subprocess.run(["gh", "api", f"repos/{owner}/{repo}/pages"], capture_output=True, text=True)
         if pages.returncode != 0:
