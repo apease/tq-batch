@@ -78,6 +78,12 @@ SELECTION_TEXT = {
               "relevance filter) select their own axioms; embedded Vampire (SInE off inside "
               "Sigma-rs), SUPr, cvc5 and iProver get the whole KB"}
 VARIANTS = ("merge", "milo", "all")
+COMPARE_SHARE = 0.25     # of the budget, for the --selection prover comparison
+COMPARE_MIN = 20 * 60    # a smaller share is not worth a comparison
+COMPARE_DIR = "prover-selection"
+# Options a comparison run inherits from its parent run.
+INHERITED = ("sources", "provers", "tha_vampire", "sumo_tha", "cvc5_dir", "iprover", "leo3", "timeout",
+             "max_timeout", "lang", "sumo", "kbdir", "kb_path", "config", "eprover")
 tqsite.PROVER_NAMES.update(PROVER_NAMES)
 tqsite.SHORT.update(SHORT)
 
@@ -1060,8 +1066,8 @@ def feature_section(by, provers):
     return lines
 
 
-def compare_runs(run_a, run_b):
-    """comparison.md in run_b: each prover's results on the TQs both runs ran."""
+def compare_runs(run_a, run_b, out_dir=None):
+    """comparison.md in out_dir (default run_b): each prover's results on the TQs both runs ran."""
     runs = []
     for d in (run_a, run_b):
         rows = [json.loads(l) for l in open(os.path.join(d, "results.jsonl")) if l.strip()]
@@ -1160,7 +1166,7 @@ def compare_runs(run_a, run_b):
     if contra:
         lines += ["", "## Contradictions", ""] + [
             f"- run {n_}: {PROVER_NAMES.get(b, b)} on `{os.path.basename(t)}`" for n_, t, b in contra]
-    path = os.path.join(run_b, "comparison.md")
+    path = os.path.join(out_dir or run_b, "comparison.md")
     with open(path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print(path)
@@ -1447,6 +1453,7 @@ def write_report(run_dir, rows, provers, meta):
         for f, cap in graph_files:
             lines += [f"![{cap}]({f})", ""]
     lines += variant_section(by, provers)
+    lines += comparison_section(run_dir)
     tqc = [r for r in rows if r["status"] == "TQContradiction"]
     if tqc:
         lines += ["", "## TQs whose own assertions contradict the knowledge base", "",
@@ -1943,6 +1950,43 @@ def archive_only(args, sources, source_for, kb_files, cache):
     return 0 if n else 1
 
 
+def run_comparison(args, run_dir, secs):
+    """Re-run run_dir's TQs, in order, with --selection prover for secs seconds, in
+    run_dir/prover-selection, and write run_dir/comparison.md.  Returns whether it did."""
+    if secs < COMPARE_MIN / 2:
+        log(f"comparison skipped: only {fmt_dur(max(secs, 0))} of the budget is left")
+        return False
+    sub = os.path.join(run_dir, COMPARE_DIR)
+    cmd = [sys.executable, os.path.abspath(__file__), "--budget", f"{int(secs)}", "--selection", "prover",
+           "--tq-list", run_dir, "--run-dir", sub, "--out", args.out, "--no-archive", "--keep-tptp", "0",
+           "--compare-share", "0", "--no-halt"]
+    for k in INHERITED:
+        v = getattr(args, k)
+        if v is not None:
+            cmd += ["--" + k.replace("_", "-"), str(v)]
+    log(f"comparison: re-running this run's TQs with --selection prover for {fmt_dur(secs)}, in {sub}")
+    subprocess.run(cmd)
+    if not os.path.exists(os.path.join(sub, "results.jsonl")) or \
+            not os.path.getsize(os.path.join(sub, "results.jsonl")):
+        log("comparison: the --selection prover run produced no results")
+        return False
+    compare_runs(run_dir, sub, out_dir=run_dir)
+    log(f"comparison: {os.path.join(run_dir, 'comparison.md')}")
+    return True
+
+
+def comparison_section(run_dir):
+    """report.md's summary of the run's --selection prover comparison, if it has one."""
+    c = tqsite.comparison_summary(run_dir)
+    if not c:
+        return []
+    return ["", "## Axiom selection: Sigma-rs's SInE against the provers' own", "",
+            tqsite.COMPARE_TEXT.format(n=c["common"], dir=COMPARE_DIR)
+            + "  Details by source, KB size and problem size, and every TQ whose result changed, "
+            "are in [comparison.md](comparison.md).", ""] + c["table"] + [
+            "", f"Proved by at least one prover: {c['any']}"]
+
+
 def publish_run(run_dir, args):
     """--publish: push a finished run's leaderboard to github.io."""
     run_dir = os.path.realpath(run_dir)
@@ -2046,7 +2090,13 @@ def main():
     ap.add_argument("--compare", metavar="RUN_DIR", nargs=2,
                     help="compare two runs on the TQs both ran (e.g. --selection sigma against "
                          "--selection prover); writes comparison.md in the second, and exit")
+    ap.add_argument("--compare-share", type=float, default=COMPARE_SHARE, metavar="F",
+                    help="with --selection sigma: spend this share of the budget re-running the "
+                         "run's TQs, in order, with --selection prover, and compare the two "
+                         "(default %(default)s; 0 turns it off; skipped when the share is under "
+                         f"{COMPARE_MIN // 60} minutes)")
     ap.add_argument("--out", default=os.path.join(HERE, "runs"))
+    ap.add_argument("--run-dir", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.report:
         sys.exit(rewrite_report(expand(args.report), [expand(d) for d in args.add_from]))
@@ -2105,22 +2155,28 @@ def main():
 
     start = time.time()
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = os.path.join(args.out, stamp)
+    run_dir = expand(args.run_dir) if args.run_dir else os.path.join(args.out, stamp)
     os.makedirs(os.path.join(run_dir, "logs"))
+    compare_secs = args.budget * args.compare_share if args.selection == "sigma" else 0
+    if compare_secs < COMPARE_MIN:
+        compare_secs = 0
+    budget = args.budget - compare_secs
     machine = machine_info({"runs": run_dir, "KB cache": CACHE, "scratch": tempfile.gettempdir()})
     with open(os.path.join(run_dir, "machine.json"), "w") as fh:
         json.dump(machine, fh, indent=1)
     log("machine: " + "; ".join(f"{k} {v}" for k, v in tqsite.machine_rows(machine)))
     latest = os.path.join(args.out, "latest")
-    if os.path.islink(latest) or not os.path.exists(latest):
+    if not args.run_dir and (os.path.islink(latest) or not os.path.exists(latest)):
         if os.path.islink(latest):
             os.remove(latest)
         os.symlink(stamp, latest)
     seed = args.seed if args.seed is not None else int(start)
     rng = random.Random(seed)
     eprover = find_eprover(args.eprover)
-    log(f"budget {fmt_dur(args.budget)}: started {datetime.datetime.now():%H:%M}, will stop by "
-        f"{datetime.datetime.fromtimestamp(start + args.budget):%H:%M} (seed {seed})")
+    log(f"budget {fmt_dur(budget)}: started {datetime.datetime.now():%H:%M}, will stop by "
+        f"{datetime.datetime.fromtimestamp(start + budget):%H:%M} (seed {seed})")
+    if compare_secs:
+        log(f"then {fmt_dur(compare_secs)} re-running these TQs with --selection prover, to compare")
     tools = {"cvc5": find_cvc5(args.cvc5_dir), "iprover": find_iprover(args.iprover),
              "leo3": find_leo3(args.leo3), "eprover": eprover, "selection": args.selection,
              "tha": {"sumo": find_sumo_tha(args.sumo_tha, args.sumo), "vampire": args.tha_vampire}}
@@ -2184,11 +2240,11 @@ def main():
             limit = min(meta["time"] or args.timeout, args.max_timeout)
             elapsed = time.time() - start
             arch_est = max(arch_secs[-20:]) if arch_secs else 0
-            if elapsed + limit + 30 + arch_est > args.budget:
+            if elapsed + limit + 30 + arch_est > budget:
                 # Too long for what is left: leave it for another night and try
                 # others; stop when nothing picked in a while fits.
                 misses += 1
-                if misses >= 200 or args.budget - elapsed < 31:
+                if misses >= 200 or budget - elapsed < 31:
                     reason = f"the time budget was spent ({fmt_dur(elapsed)} used)"
                     break
                 continue
@@ -2279,15 +2335,22 @@ def main():
         write_report(run_dir, rows, provers,
                      {"stamp": stamp, "start": datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H:%M"),
                       "end": datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"),
-                      "budget": args.budget, "used": end - start, "reason": reason,
+                      "budget": budget, "used": end - start, "reason": reason,
                       "selection": args.selection, "machine": machine})
         jsonl.close()
         log(f"done: {reason}; {len({r['tq'] for r in rows})} TQs; report {os.path.join(run_dir, 'report.md')}")
         if archive and arch_secs:
             log(f"TPTP archive: {archive.root} ({len(arch_secs)} TQs, {fmt_dur(sum(arch_secs))})")
-        pruned = tqsite.prune_tptp(args.out, args.keep_tptp)
+        pruned = tqsite.prune_tptp(args.out, args.keep_tptp) if not args.run_dir else []
         if pruned:
             log(f"deleted the TPTP archives of older runs: {', '.join(pruned)}")
+    if compare_secs and rows and status == 0 and reason != "interrupted":
+        if run_comparison(args, run_dir, start + args.budget - time.time()):
+            write_report(run_dir, rows, provers,
+                         {"stamp": stamp, "start": datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H:%M"),
+                          "end": datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"),
+                          "budget": budget, "used": end - start, "reason": reason,
+                          "selection": args.selection, "machine": machine})
     if args.publish is not None and rows:
         publish_run(run_dir, args)
     sys.exit(status)

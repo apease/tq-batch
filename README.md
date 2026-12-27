@@ -93,8 +93,9 @@ takes about 20 s.
 | `graphs/*.svg` | prover performance by knowledge-base formulas, knowledge-base symbols and problem size, and a cactus graph of TQs proved against time; `report.md` shows them |
 | `leaderboard.html` | the CASC-style results page (see **Leaderboard on github.io** below) |
 | `machine.json` | the computer the run used: CPU model, sockets, cores, threads and top clock speed, the CPUs the run may use, memory (total and free at the start), the type, size and free space of the file systems holding the run, the KB cache and the scratch directory, the OS, and the Slurm allocation when there is one.  Host and device names are left out, since reports are published.  `report.md` and the leaderboard show it |
+| `comparison.md`, `prover-selection/` | the axiom-selection comparison (see **Who selects the axioms** below): the last quarter of the budget re-runs the run's TQs with `--selection prover` in `prover-selection/`, and `comparison.md` compares the two; `report.md` and the leaderboard show its summary |
 
-Each run's `report.md`, `results.csv`, `contradiction.md`, `machine.json` and `graphs/` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
+Each run's `report.md`, `results.csv`, `contradiction.md`, `comparison.md`, `machine.json`, `graphs/` and `prover-selection/`'s `report.md`, `results.csv` and `machine.json` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
 
 Statuses: `Thm` = proved with a proof that uses the conjecture; `Thm*` = proved
 with no checkable proof (SUPr prints none; Leo-III's proofs closed by E cite
@@ -160,6 +161,18 @@ that can select axioms does so itself:
 
 The report's header names the mode.  Compare a `--selection prover` run with a
 default one to see how each prover's own selection does against SInE's.
+
+Every default run does this comparison itself.  It spends the first 75% of
+its budget as usual, with Sigma-rs's SInE, then the rest re-running its TQs,
+in the order it ran them, with `--selection prover` (in the run's
+`prover-selection/`; no TPTP archive).  Since a prover-selection TQ takes
+longer, the re-run covers the first part of the run's TQs, and the comparison
+counts only those.  It then writes the run's `comparison.md` (as `--compare`
+does), and `report.md` and the leaderboard show its summary table.
+`--compare-share F` sets the share (default 0.25); `--compare-share 0` turns
+it off and gives the run its whole budget.  The comparison is skipped when the
+share would be under 20 minutes, after a contradiction halts the run, and when
+the run is interrupted.  A run of `--selection prover` does not compare.
 
 ## Knowledge-base and problem size
 

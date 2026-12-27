@@ -324,6 +324,43 @@ def machine_rows(m):
     return rows + ([("OS", os_text)] if os_text else []) + ([("Note", m["note"])] if m.get("note") else [])
 
 
+COMPARE_TEXT = ("The last part of the budget re-ran {n} of these TQs, in the same order, with "
+                "--selection prover: Sigma-rs sends the whole KB, and each prover that can selects its "
+                "own axioms (Vampire's portfolio, E's --auto, Leo-III's relevance filter); the others "
+                "get the whole KB.  A is this run, with Sigma-rs's SInE; B is the re-run ({dir}/).  "
+                "Counts are TQs whose result agrees with the expected answer.")
+
+
+def comparison_summary(run_dir):
+    """The summary of RUN/comparison.md, {common, table: [markdown rows], any}, or None."""
+    try:
+        text = open(os.path.join(run_dir, "comparison.md")).read()
+    except OSError:
+        return None
+    m = re.search(r"\n## Summary\n\n(.*?)\n\nProved by at least one prover: ([^\n]*)", text, re.S)
+    n = re.search(r"; (\d+) TQs ran in both", text)
+    if not m or not n:
+        return None
+    return {"common": int(n.group(1)), "table": m.group(1).splitlines(), "any": m.group(2)}
+
+
+def _comparison_html(run_dir, href):
+    c = comparison_summary(run_dir)
+    if not c:
+        return []
+    e = html.escape
+    rows = [[x.strip() for x in line.strip().strip("|").split("|")] for line in c["table"]
+            if not re.fullmatch(r"\|[-:|]+\|", line.strip())]
+    h = ['<h2 id="selection">Axiom selection: Sigma-rs\'s SInE against the provers\' own</h2>',
+         f"<p>{e(COMPARE_TEXT.format(n=c['common'], dir='prover-selection'))}  "
+         f'The <a href="{e(href)}">full comparison</a> breaks this down by source, KB size and problem '
+         "size, and lists every TQ whose result changed.</p>", "<table>",
+         "<tr>" + "".join(f'<th class="{"l" if i == 0 else ""}">{e(x)}</th>' for i, x in enumerate(rows[0])) + "</tr>"]
+    for r in rows[1:]:
+        h.append("<tr>" + "".join(f'<td class="{"l" if i == 0 else ""}">{e(x)}</td>' for i, x in enumerate(r)) + "</tr>")
+    return h + ["</table>", f"<p>Proved by at least one prover: {e(c['any'])}</p>"]
+
+
 def _anchor(kind, key):
     return f"{kind}-{re.sub(r'[^A-Za-z0-9]+', '-', key)}"
 
@@ -449,6 +486,7 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
     gz_note = (" The files are gzipped: <code>gunzip</code> them after downloading, and for a KB "
                "problem also download the axiom files it includes, from <code>tptp/Axioms/</code>."
                if suffix == ".gz" else "")
+    h += _comparison_html(run_dir, "comparison.md")
     h += ["<h2>Every TQ</h2>",
           "<p>Each TQ links to its TPTP problems: <b>SInE</b> is exactly the problem the provers were "
           "given (Sigma-rs's SInE selection); <b>KB</b> is the whole knowledge base, by "
@@ -606,6 +644,8 @@ def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_
                               else (set(), 0, "This run has no TPTP archive, so no problems are linked."))
         if os.path.exists(os.path.join(tptp_root, "README.md")):
             shutil.copy(os.path.join(tptp_root, "README.md"), os.path.join(site, "tptp", "README.md"))
+        if os.path.exists(os.path.join(run_dir, "comparison.md")):
+            shutil.copy(os.path.join(run_dir, "comparison.md"), os.path.join(site, "comparison.md"))
         page = leaderboard(site, rows, provers, meta, tptp_root, chosen, graph_files,
                            href_root="tptp", suffix=".gz")
         if note:

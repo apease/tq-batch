@@ -10,5 +10,10 @@ runs/2*/*
 !runs/2*/comparison.md
 !runs/2*/graphs/
 !runs/2*/machine.json
+!runs/2*/prover-selection/
+runs/2*/prover-selection/*
+!runs/2*/prover-selection/report.md
+!runs/2*/prover-selection/results.csv
+!runs/2*/prover-selection/machine.json
 __pycache__/
 *.pyc
