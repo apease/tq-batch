@@ -281,9 +281,21 @@ The page also has:
   expected answer flipped.  `report.md` has the same sections.
 
 `--publish` pushes the page, its graphs and the run's TPTP problems to the
-repository's `gh-pages` branch as a single commit that replaces the branch, so
-older runs' problems do not pile up in the repository, and turns on GitHub
-Pages for it the first time: https://apease.github.io/tq-batch/.  It keeps
+repository's `gh-pages` branch, and turns on GitHub Pages for it the first
+time: https://apease.github.io/tq-batch/.  Publishing a new run replaces the
+branch with a single commit, so older runs' problems do not pile up in the
+repository.  Republishing the run the site already shows (after changing the
+page, say) is a partial commit on top of it: tq-batch fetches only the live
+branch's file list, and git uploads only the files whose content changed,
+usually `index.html` and a few small files, in seconds instead of the many
+minutes a full upload of the problems takes.  The gzipped problems are built
+byte for byte the same each time, so they are not sent again.
+`--publish-mode partial` makes any publish a partial commit (useful when a new
+run's problems mostly match the live ones), `--publish-mode full` always
+replaces the branch, and the default `auto` chooses as above.  The site is
+still built in full locally, which takes a couple of minutes for a large run.
+A push that stays under 10 KB/s for a minute is abandoned and retried, up to
+three times.  It keeps
 well under GitHub's limits (1 GB per Pages site, repositories ideally under 1
 GB, files under 100 MB):
 

@@ -2108,7 +2108,8 @@ def publish_run(run_dir, args):
             "selection": next((r.get("selection") for r in rows if r.get("selection")), "sigma"),
             "machine": load_machine(run_dir)}
     ok, msg = tqsite.publish(run_dir, rows, provers, meta, HERE, cap=int(args.site_cap * 2**20),
-                             repo_cap=int(args.repo_cap * 2**20), log=log, dry_run=args.dry_run)
+                             repo_cap=int(args.repo_cap * 2**20), log=log, dry_run=args.dry_run,
+                             mode=args.publish_mode)
     log(("" if ok else "publish refused: ") + msg)
     return 0 if ok else 1
 
@@ -2179,6 +2180,11 @@ def main():
     ap.add_argument("--repo-cap", type=float, default=tqsite.REPO_CAP / 2**20, metavar="MB",
                     help="--publish refuses when the repository's size on GitHub plus the site "
                          "would pass this (default %(default).0f MB)")
+    ap.add_argument("--publish-mode", choices=tqsite.PUBLISH_MODES, default="auto",
+                    help="with --publish: 'partial' uploads only the files that changed, as a commit "
+                         "on top of the live site; 'full' replaces the site, so older runs' problems "
+                         "leave the repository; 'auto' (default) is partial when the live site shows "
+                         "the same run, full otherwise")
     ap.add_argument("--dry-run", action="store_true",
                     help="with --publish: build the site in RUN_DIR/site instead of pushing it")
     ap.add_argument("--archive-from", metavar="RUN_DIR", action="append", default=[],

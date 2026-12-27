@@ -643,6 +643,9 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          "seconds.</p>"]
     h += categories_html(by, info)
     h += _division("All TQs", list(by.values()), provers)
+    n_yes = sum(1 for v in by.values() if _expects_yes(v))
+    h.append(f"<p>{len(by)} TQs: {n_yes} expect yes, counted in Solved and Solutions; "
+             f"{len(by) - n_yes} expect no, counted in Wrong.</p>")
     for src in sorted({s for s, _ in by}, key=source_key):
         if src == "sine-" + VARIANTS[0]:
             sine = next((f for f, _ in graph_files if f.endswith(SINE_GRAPH[0] + ".svg")), None)
@@ -893,13 +896,35 @@ def copy_gzipped(tptp_root, by, cap, dest):
     return chosen, used, note
 
 
+PUBLISH_MODES = ("auto", "partial", "full")
+PUBLISHED = re.compile(r"(?:Update r|R)esults of tq-batch run (\d{8}-\d{6})")
+
+
+def _published(origin, site, log):
+    """Fetch the live gh-pages commit and its trees (no file contents) into site's
+    repository; return the run it shows, '' for another kind of commit, or None
+    when there is no gh-pages branch or it cannot be fetched."""
+    _git("remote", "add", "origin", origin, cwd=site)
+    got = _git("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", "gh-pages", cwd=site, check=False)
+    if got.returncode != 0:
+        if "couldn't find remote ref" not in got.stderr:
+            log(f"could not read the published site: {got.stderr.strip()[-200:]}")
+        return None
+    m = PUBLISHED.match(_git("log", "-1", "--format=%s", "FETCH_HEAD", cwd=site).stdout.strip())
+    return m.group(1) if m else ""
+
+
 def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_CAP, log=print,
-            dry_run=False):
+            dry_run=False, mode="auto"):
     """Put RUN's leaderboard, graphs and TPTP problems on repo_dir's GitHub
-    repository's gh-pages branch, as one commit that replaces the branch (so
-    old runs' problems do not pile up in the repository).  Refuses when the
-    site would exceed cap bytes, or when the repository's size on GitHub plus
-    the site would exceed repo_cap bytes.  Returns (ok, message)."""
+    repository's gh-pages branch.  A full publish is one commit that replaces
+    the branch, so old runs' problems do not pile up in the repository.  A
+    partial one is a commit on top of the live site, so only the files that
+    changed are uploaded (the gzipped problems are byte-identical when the run
+    is).  mode 'auto' is partial when the live site shows the same run, full
+    otherwise.  Refuses when the site would exceed cap bytes, or when the
+    repository's size on GitHub plus what is uploaded would exceed repo_cap
+    bytes.  Returns (ok, message)."""
     origin = _git("remote", "get-url", "origin", cwd=repo_dir).stdout.strip()
     owner, repo = _owner_repo(origin)
     if not owner:
@@ -929,29 +954,48 @@ def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_
         big = [f for dp, _, fs in os.walk(site) for f in fs if os.path.getsize(os.path.join(dp, f)) > 50 * 2**20]
         if total > cap or big:
             return False, f"site is {total / 2**20:.0f} MB (cap {cap / 2**20:.0f} MB); files over 50 MB: {big}"
-        usage = disk_usage(owner, repo)
-        if usage is None:
-            return False, "could not read the repository's size from GitHub (gh repo view)"
-        if usage[0] * 1024 + total > repo_cap:
-            return False, (f"{owner}/{repo} uses {usage[0] / 1024:.0f} MB on GitHub; adding "
-                           f"{total / 2**20:.0f} MB would pass the {repo_cap / 2**20:.0f} MB cap")
-        log(f"site: {total / 2**20:.1f} MB ({len(chosen)} TPTP files, {used / 2**20:.1f} MB); "
-            f"{owner}/{repo} uses {usage[0] / 1024:.1f} MB, all of {owner}'s repositories "
-            f"{usage[1] / 1024:.0f} MB")
-        if dry_run:
-            dst = os.path.join(run_dir, "site")
-            shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(site, dst)
-            return True, f"dry run: site written to {dst}"
         _git("init", "-q", "-b", "gh-pages", cwd=site)
         for k in ("user.name", "user.email"):
             v = _git("config", k, cwd=repo_dir, check=False).stdout.strip()
             if v:
                 _git("config", k, v, cwd=site)
+        live = _published(origin, site, log)
+        partial = live is not None and (mode == "partial" or (mode == "auto" and live == meta["stamp"]))
+        if mode == "partial" and live is None:
+            log("no published site to update: publishing in full")
+        if partial:
+            _git("reset", "-q", "--soft", "FETCH_HEAD", cwd=site)
         _git("add", "-A", cwd=site)
-        _git("commit", "-q", "-m", f"Results of tq-batch run {meta['stamp']}", cwd=site)
+        if partial:
+            changed = _git("diff", "--cached", "--no-renames", "--name-status", "FETCH_HEAD",
+                           cwd=site).stdout.split("\n")
+            changed = [l.split("\t", 1) for l in changed if l]
+            if not changed:
+                return True, f"the published site already shows run {meta['stamp']} as it is now"
+            upload = sum(_size(os.path.join(site, f)) for st, f in changed if st != "D")
+            what = (f"partial: {len(changed)} files changed ("
+                    + ", ".join(f for _, f in changed[:5]) + (", ..." if len(changed) > 5 else "") + ")")
+        else:
+            upload, what = total, "full: replaces the published site"
+        usage = disk_usage(owner, repo)
+        if usage is None:
+            return False, "could not read the repository's size from GitHub (gh repo view)"
+        if usage[0] * 1024 + upload > repo_cap:
+            return False, (f"{owner}/{repo} uses {usage[0] / 1024:.0f} MB on GitHub; adding "
+                           f"{upload / 2**20:.0f} MB would pass the {repo_cap / 2**20:.0f} MB cap")
+        log(f"site: {total / 2**20:.1f} MB ({len(chosen)} TPTP files, {used / 2**20:.1f} MB); {what}, "
+            f"{upload / 2**20:.1f} MB to upload; {owner}/{repo} uses {usage[0] / 1024:.1f} MB, all of "
+            f"{owner}'s repositories {usage[1] / 1024:.0f} MB")
+        if dry_run:
+            dst = os.path.join(run_dir, "site")
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(site, dst, ignore=shutil.ignore_patterns(".git"))
+            return True, f"dry run: site written to {dst}"
+        verb = "Update results" if partial else "Results"
+        _git("commit", "-q", "-m", f"{verb} of tq-batch run {meta['stamp']}", cwd=site)
         for attempt in range(1, PUSH_TRIES + 1):
-            pushed = subprocess.run(["git", *PUSH_OPTS, "push", "-q", "--force", origin, "gh-pages:gh-pages"],
+            pushed = subprocess.run(["git", *PUSH_OPTS, "push", "-q", *([] if partial else ["--force"]),
+                                     origin, "gh-pages:gh-pages"],
                                     cwd=site, capture_output=True, text=True)
             if pushed.returncode == 0:
                 break
@@ -964,7 +1008,7 @@ def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_
             subprocess.run(["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/pages",
                             "-f", "source[branch]=gh-pages", "-f", "source[path]=/"],
                            capture_output=True, text=True)
-        return True, f"published run {meta['stamp']} to {url}"
+        return True, f"published run {meta['stamp']} to {url} ({'partial' if partial else 'full'})"
     except subprocess.CalledProcessError as ex:
         return False, f"git {' '.join(ex.cmd[1:3])} failed: {ex.stderr.strip()[-400:]}"
     finally:
