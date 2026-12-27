@@ -638,7 +638,7 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          "describe each.</p>",
          "<p><b>Solved</b>: TQs with expected answer yes that the prover proved. <b>Solutions</b>: "
          "those proved with a proof that was checked to use the conjecture (SUPr prints no proof, "
-         "and Leo-III's proofs closed by E and THA-Vampire's portfolio proofs are not checked). "
+         "and Leo-III's proofs closed by E are not checked). "
          "<b>Wrong</b>: TQs with expected answer no that the prover proved. Times are wall-clock "
          "seconds.</p>"]
     h += categories_html(by, info)
@@ -677,7 +677,7 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
           '<tr><td class="ok">2.3</td><td class="l">proved, with a proof checked to use the '
           "conjecture (time in seconds)</td></tr>"
           '<tr><td class="uv">2.3*</td><td class="l">proved, but the prover gave no proof that '
-          "could be checked (SUPr, Leo-III via E, THA-Vampire)</td></tr>"
+          "could be checked (SUPr, Leo-III via E)</td></tr>"
           '<tr><td class="bad">2.3</td><td class="l">wrong: proved a TQ whose expected answer is '
           "no</td></tr>"
           '<tr><td class="bad">CONTRA</td><td class="l">proof that did not use the conjecture: the '
@@ -793,8 +793,8 @@ def methods_page(run_dir, meta, provers, info):
          "<h2>How results are checked</h2>",
          "<ul><li><b>Thm</b>: proved, with a proof that uses the negated conjecture.</li>"
          "<li><b>Thm*</b>: proved without a proof that could be checked (SUPr prints none; "
-         "Leo-III's proofs closed by E cite every clause handed to E; THA-Vampire's portfolio proofs "
-         "are not checked).</li>"
+         "Leo-III's proofs closed by E cite every clause handed to E).  Every other prover's proof, "
+         "THA-Vampire's included, is checked.</li>"
          "<li><b>CONTRA</b>: a proof that does not use the conjecture: the axioms contradict each "
          "other.  It is reported separately, with the cited axioms.</li>"
          "<li><b>Wrong</b>: a proof of a TQ whose expected answer is no.</li></ul>",
