@@ -23,10 +23,20 @@ GRAPHS = (("kb-formulas", "knowledge-base formulas", "TQs proved by size of the 
           ("problem-axioms", "axioms given to the prover", "TQs proved by size of the TPTP problem"),
           ("cactus", "time limit (s)", "TQs proved within a given time"))
 MIN_BIN = 3          # a size bin with fewer TQs is not plotted
+# The SInE stress test's versions of each TQ, smallest knowledge base first.
+VARIANTS = ("merge", "milo", "all")
+SINE_GRAPH = ("sine-versions", "TQs proved: Merge only, Merge + MILO, all ontologies")
 # GitHub Pages allows a 1 GB site and recommends repositories under 1 GB; stay
 # well under both.
 SITE_CAP = 250 * 2**20
 REPO_CAP = 500 * 2**20
+
+
+def source_key(src):
+    """Sort key for source labels: alphabetical, but a grouped source's versions in
+    VARIANTS order (sine-merge, sine-milo, sine-all)."""
+    m = re.fullmatch(r"(.+)-(" + "|".join(VARIANTS) + ")", src)
+    return (m.group(1), VARIANTS.index(m.group(2))) if m else (src, -1)
 
 
 def _colour(b):
@@ -108,6 +118,92 @@ def _fmt(x):
     return f"{x:g}" if x == int(x) else f"{x:.1f}"
 
 
+def _svg_head(W, H, L, R, title, provers, swatch):
+    """An SVG's opening, styles (light and dark), background, title and a legend
+    of provers (swatch: 'line' or 'box')."""
+    css = ("svg{font:12px system-ui,-apple-system,'Segoe UI',sans-serif}"
+           ".bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.grid{stroke:#e4e3df;stroke-width:1}"
+           ".ax{stroke:#a8a7a1;stroke-width:1}.ring{stroke:#fcfcfb}" +
+           "".join(f".s{i}{{stroke:{c[0]}}}.f{i}{{fill:{c[0]}}}" for i, c in enumerate(SERIES)) +
+           "@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}"
+           ".grid{stroke:#353533}.ax{stroke:#6b6a65}.ring{stroke:#1a1a19}" +
+           "".join(f".s{i}{{stroke:{c[1]}}}.f{i}{{fill:{c[1]}}}" for i, c in enumerate(SERIES)) + "}")
+    e = html.escape
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+           f'role="img" aria-label="{e(title)}"><style>{css}</style>',
+           f'<rect class="bg" width="{W}" height="{H}"/>',
+           f'<text class="t1" x="{L}" y="24" font-size="15" font-weight="600">{e(title)}</text>']
+    lx, ly = L, 50
+    for b in provers:
+        name = PROVER_NAMES.get(b, b)
+        wdt = 34 + 7 * len(name)
+        if lx + wdt > W - R:
+            lx, ly = L, ly + 20
+        i = SLOT.get(b, 7) % len(SERIES)
+        mark = (f'<line class="s{i}" x1="{lx}" y1="{ly - 4}" x2="{lx + 18}" y2="{ly - 4}" '
+                f'stroke-width="2" stroke-linecap="round"/>' if swatch == "line" else
+                f'<rect class="f{i}" x="{lx + 4}" y="{ly - 10}" width="10" height="10" rx="2"/>')
+        out.append(mark + f'<text class="t2" x="{lx + 24}" y="{ly}">{e(name)}</text>')
+        lx += wdt
+    return out
+
+
+def svg_bars(groups, provers, ylabel, title):
+    """A grouped bar chart as a standalone SVG: groups = [(label, {prover: (percent,
+    proved, of)})], in order; one bar per prover, in its fixed colour, a 2px gap
+    between bars, a <title> tooltip on each."""
+    W, H, L, R, T, B = 760, 440, 64, 24, 92, 56
+    pw, ph = W - L - R, H - T - B
+    if not groups or not provers:
+        return None
+    fy = lambda y: T + ph - ph * y / 100
+    gw = pw / len(groups)
+    bw = min(28, (gw * 0.8 - 2 * (len(provers) - 1)) / len(provers))
+    out = _svg_head(W, H, L, R, title, provers, "box")
+    e = html.escape
+    for i in range(6):
+        y = fy(20 * i)
+        out.append(f'<line class="grid" x1="{L}" x2="{L + pw}" y1="{y:.1f}" y2="{y:.1f}"/>'
+                   f'<text class="t2" x="{L - 8}" y="{y + 4:.1f}" text-anchor="end">{20 * i}</text>')
+    for g, (label, vals) in enumerate(groups):
+        x0 = L + g * gw + (gw - len(provers) * bw - 2 * (len(provers) - 1)) / 2
+        n = max((v[2] for v in vals.values()), default=0)
+        out.append(f'<text class="t2" x="{L + g * gw + gw / 2:.1f}" y="{T + ph + 20}" '
+                   f'text-anchor="middle">{e(label)} ({n} TQs)</text>')
+        for k, b in enumerate(provers):
+            if b not in vals:
+                continue
+            pct, ok, of = vals[b]
+            x, top, base = x0 + k * (bw + 2), fy(pct), T + ph
+            r = min(4, bw / 2, max(base - top, 0))
+            d = (f"M{x:.1f},{base:.1f}V{top + r:.1f}Q{x:.1f},{top:.1f} {x + r:.1f},{top:.1f}"
+                 f"H{x + bw - r:.1f}Q{x + bw:.1f},{top:.1f} {x + bw:.1f},{top + r:.1f}V{base:.1f}Z")
+            tip = f"{PROVER_NAMES.get(b, b)}, {label}: {ok} of {of} TQs proved ({pct:.0f}%)"
+            out.append(f'<path class="f{SLOT.get(b, 7) % len(SERIES)}" d="{d}"><title>{e(tip)}</title></path>')
+    out.append(f'<line class="ax" x1="{L}" x2="{L + pw}" y1="{T + ph}" y2="{T + ph}"/>'
+               f'<text class="t2" transform="translate(16 {T + ph / 2}) rotate(-90)" '
+               f'text-anchor="middle">{e(ylabel)}</text>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def sine_groups(by, provers):
+    """svg_bars groups for the sine-* sources, in VARIANTS order (TQs expecting yes)."""
+    out = []
+    for v in VARIANTS:
+        items = [x for (s, _), x in by.items() if s == f"sine-{v}" and _expects_yes(x)]
+        if not items:
+            continue
+        vals = {}
+        for b in provers:
+            ran = [x for x in items if b in x]
+            if ran:
+                ok = sum(1 for x in ran if _proved(x[b]))
+                vals[b] = (100.0 * ok / len(ran), ok, len(ran))
+        out.append((f"sine-{v}", vals))
+    return out
+
+
 def svg_chart(series, provers, xlabel, ylabel, title, log_x, step=False, y_max=None):
     """A line chart as a standalone SVG: one 2px line per prover, a legend above,
     hairline grid, a <title> tooltip on each point, light and dark styles."""
@@ -128,29 +224,8 @@ def svg_chart(series, provers, xlabel, ylabel, title, log_x, step=False, y_max=N
         xticks = [st * i for i in range(6)]
     ytop, yst = (y_max, y_max / 5) if y_max else _nice(max(ys) or 1)
     fy = lambda y: T + ph - ph * y / ytop
-    css = ("svg{font:12px system-ui,-apple-system,'Segoe UI',sans-serif}"
-           ".bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.grid{stroke:#e4e3df;stroke-width:1}"
-           ".ax{stroke:#a8a7a1;stroke-width:1}.ring{stroke:#fcfcfb}" +
-           "".join(f".s{i}{{stroke:{c[0]}}}.f{i}{{fill:{c[0]}}}" for i, c in enumerate(SERIES)) +
-           "@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}"
-           ".grid{stroke:#353533}.ax{stroke:#6b6a65}.ring{stroke:#1a1a19}" +
-           "".join(f".s{i}{{stroke:{c[1]}}}.f{i}{{fill:{c[1]}}}" for i, c in enumerate(SERIES)) + "}")
+    out = _svg_head(W, H, L, R, title, provers, "line")
     e = html.escape
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-           f'role="img" aria-label="{e(title)}"><style>{css}</style>',
-           f'<rect class="bg" width="{W}" height="{H}"/>',
-           f'<text class="t1" x="{L}" y="24" font-size="15" font-weight="600">{e(title)}</text>']
-    lx, ly = L, 50
-    for b in provers:
-        name = PROVER_NAMES.get(b, b)
-        wdt = 34 + 7 * len(name)
-        if lx + wdt > W - R:
-            lx, ly = L, ly + 20
-        cls = f"s{SLOT.get(b, 7) % len(SERIES)}"
-        out.append(f'<line class="{cls}" x1="{lx}" y1="{ly - 4}" x2="{lx + 18}" y2="{ly - 4}" '
-                   f'stroke-width="2" stroke-linecap="round"/>'
-                   f'<text class="t2" x="{lx + 24}" y="{ly}">{e(name)}</text>')
-        lx += wdt
     for i in range(6):
         y = fy(yst * i)
         out.append(f'<line class="grid" x1="{L}" x2="{L + pw}" y1="{y:.1f}" y2="{y:.1f}"/>'
@@ -209,6 +284,15 @@ def graphs(run_dir, rows, provers):
             made.append((f"graphs/{name}.svg", title))
         elif os.path.exists(path):
             os.remove(path)
+    name, title = SINE_GRAPH
+    groups = sine_groups(by, provers)
+    svg = svg_bars(groups, provers, "% of TQs proved", title) if len(groups) > 1 else None
+    path = os.path.join(gdir, name + ".svg")
+    if svg:
+        open(path, "w").write(svg)
+        made.append((f"graphs/{name}.svg", title))
+    elif os.path.exists(path):
+        os.remove(path)
     return made
 
 
@@ -331,17 +415,39 @@ COMPARE_TEXT = ("The last part of the budget re-ran {n} of these TQs, in the sam
                 "Counts are TQs whose result agrees with the expected answer.")
 
 
-def comparison_summary(run_dir):
-    """The summary of RUN/comparison.md, {common, table: [markdown rows], any}, or None."""
+PREVIOUS_TEXT = ("The TQs this run and the previous run ({prev}) both ran: {n} TQs.  A is the "
+                 "previous run, B this one.  Counts are TQs whose result agrees with the expected "
+                 "answer; a change is a TQ whose agreement flipped for a prover.")
+
+
+def comparison_summary(run_dir, name="comparison.md"):
+    """The summary of RUN/NAME (as compare_runs writes it): {a, b, common, table, any,
+    changes}, the tables as markdown rows; None when there is none."""
     try:
-        text = open(os.path.join(run_dir, "comparison.md")).read()
+        text = open(os.path.join(run_dir, name)).read()
     except OSError:
         return None
     m = re.search(r"\n## Summary\n\n(.*?)\n\nProved by at least one prover: ([^\n]*)", text, re.S)
     n = re.search(r"; (\d+) TQs ran in both", text)
-    if not m or not n:
+    runs = re.search(r"^# Comparison of runs (\S+) and (\S+)", text)
+    if not m or not n or not runs:
         return None
-    return {"common": int(n.group(1)), "table": m.group(1).splitlines(), "any": m.group(2)}
+    ch = re.search(r"\n## TQs whose result changed\n\n[^\n]*\n\n(.*?)(?:\n\n|\n?$)", text, re.S)
+    return {"a": runs.group(1), "b": runs.group(2), "common": int(n.group(1)),
+            "table": m.group(1).splitlines(), "any": m.group(2),
+            "changes": ch.group(1).splitlines() if ch else []}
+
+
+def _md_table_html(lines):
+    e = html.escape
+    rows = [[x.strip() for x in line.strip().strip("|").split("|")] for line in lines
+            if not re.fullmatch(r"\|[-:| ]+\|", line.strip())]
+    if not rows:
+        return []
+    cell = lambda tag, i, x: f'<{tag} class="{"l" if i < 2 and not re.match(r"^[0-9 /s.-]+$", x) else ""}">{e(x)}</{tag}>'
+    return (["<table>", "<tr>" + "".join(cell("th", i, x) for i, x in enumerate(rows[0])) + "</tr>"] +
+            ["<tr>" + "".join(cell("td", i, x) for i, x in enumerate(r)) + "</tr>" for r in rows[1:]] +
+            ["</table>"])
 
 
 def _comparison_html(run_dir, href):
@@ -349,16 +455,66 @@ def _comparison_html(run_dir, href):
     if not c:
         return []
     e = html.escape
-    rows = [[x.strip() for x in line.strip().strip("|").split("|")] for line in c["table"]
-            if not re.fullmatch(r"\|[-:|]+\|", line.strip())]
-    h = ['<h2 id="selection">Axiom selection: Sigma-rs\'s SInE against the provers\' own</h2>',
-         f"<p>{e(COMPARE_TEXT.format(n=c['common'], dir='prover-selection'))}  "
-         f'The <a href="{e(href)}">full comparison</a> breaks this down by source, KB size and problem '
-         "size, and lists every TQ whose result changed.</p>", "<table>",
-         "<tr>" + "".join(f'<th class="{"l" if i == 0 else ""}">{e(x)}</th>' for i, x in enumerate(rows[0])) + "</tr>"]
-    for r in rows[1:]:
-        h.append("<tr>" + "".join(f'<td class="{"l" if i == 0 else ""}">{e(x)}</td>' for i, x in enumerate(r)) + "</tr>")
-    return h + ["</table>", f"<p>Proved by at least one prover: {e(c['any'])}</p>"]
+    return (['<h2 id="selection">Axiom selection: Sigma-rs\'s SInE against the provers\' own</h2>',
+             f"<p>{e(COMPARE_TEXT.format(n=c['common'], dir='prover-selection'))}  "
+             f'The <a href="{e(href)}">full comparison</a> breaks this down by source, KB size and '
+             "problem size, and lists every TQ whose result changed.</p>"] + _md_table_html(c["table"]) +
+            [f"<p>Proved by at least one prover: {e(c['any'])}</p>"])
+
+
+def _previous_html(run_dir, href):
+    c = comparison_summary(run_dir, "previous.md")
+    if not c and not re.fullmatch(r"\d{8}-\d{6}", os.path.basename(run_dir.rstrip("/"))):
+        return []
+    if not c:
+        return ['<h2 id="previous">Changes since the previous run</h2>',
+                "<p>There is no earlier run to compare with.</p>"]
+    e = html.escape
+    h = ['<h2 id="previous">Changes since the previous run</h2>',
+         f"<p>{e(PREVIOUS_TEXT.format(prev=c['a'], n=c['common']))}  "
+         f'The <a href="{e(href)}">full comparison</a> breaks this down by source, KB size and '
+         "problem size.</p>"] + _md_table_html(c["table"]) + [
+         f"<p>Proved by at least one prover: {e(c['any'])}</p>"]
+    rows = [l for l in c["changes"] if l.startswith("|")][2:]
+    if not c["common"]:
+        return h
+    if not rows:
+        return h + ["<p>No changes: every prover agreed with the expected answer on the same TQs "
+                    "in both runs.</p>"]
+    return h + [f"<p>{len(rows)} TQs changed.  <b>+</b> = agrees with the expected answer in this "
+                "run but not in the previous one; <b>-</b> = the reverse.</p>"] + _md_table_html(c["changes"])
+
+
+def categories_html(by, info):
+    """The table of test categories: TQs available, selected for this run, and (when the
+    run has one) re-run in its axiom-selection comparison."""
+    e = html.escape
+    avail = (info or {}).get("available", {})
+    sel = {}
+    for s_, _ in by:
+        sel[s_] = sel.get(s_, 0) + 1
+    labels = sorted(set(avail) | set(sel), key=source_key)
+    note = (" (counted when this page was made, not when the run started)"
+            if (info or {}).get("counted_after") else "")
+    h = ['<h2 id="categories-run">TQs per category</h2>',
+         f"<p><b>Available</b>: the TQs in the category's directory{note}. <b>Selected</b>: the TQs "
+         'this run tested (see <a href="methods.html#selection">how TQs are selected</a>).</p>',
+         '<table><tr><th class="l">category</th><th>available</th><th>selected</th></tr>']
+    for l in labels:
+        h.append(f'<tr><td class="l">{_link(CATEGORIES, "cat", l, l)}</td>'
+                 f"<td>{avail.get(l, '?')}</td><td>{sel.get(l, 0)}</td></tr>")
+    h.append(f'<tr><td class="l"><b>all</b></td><td>{sum(avail.values()) if avail else "?"}</td>'
+             f"<td>{len(by)}</td></tr></table>")
+    return h
+
+
+def read_run_info(run_dir):
+    """RUN/run.json: the settings and category sizes a run recorded, or None."""
+    try:
+        with open(os.path.join(run_dir, "run.json")) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 def _anchor(kind, key):
@@ -450,6 +606,8 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
     Links go to href_root/PATH+suffix (default: tptp_root relative to run_dir)."""
     by = _by_tq(rows)
     e = html.escape
+    info = read_run_info(run_dir)
+    methods_page(run_dir, meta, provers, info)
     tptp_root = tptp_root or os.path.join(run_dir, "tptp")
     rel_root = href_root or (os.path.relpath(tptp_root, run_dir) if os.path.isdir(tptp_root) else None)
     sel = {"sigma": "Sigma-rs's SInE selected the axioms; every prover got that selection.",
@@ -459,6 +617,9 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          '<meta name="viewport" content="width=device-width,initial-scale=1">',
          f"<style>{CASC_CSS}</style></head><body>",
          f"<h1>tq-batch results: run {e(meta['stamp'])}</h1>",
+         '<p><b><a href="methods.html">How this run was conducted</a></b>: how TQs were selected '
+         "from the categories, the time limit of each TQ and prover, and how the budget was spent.  "
+         '<a href="#previous">Changes since the previous run</a>.</p>',
          f"<p>SUMO test questions (TQs) translated to TPTP by Sigma-rs and given to each prover. "
          f"Started {e(meta.get('start', '?'))}, finished {e(meta.get('end', '?'))}; {len(by)} TQs. "
          f"{e(sel.get(meta.get('selection', 'sigma'), ''))}</p>",
@@ -475,18 +636,29 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
          "and Leo-III's proofs closed by E and THA-Vampire's portfolio proofs are not checked). "
          "<b>Wrong</b>: TQs with expected answer no that the prover proved. Times are wall-clock "
          "seconds.</p>"]
+    h += categories_html(by, info)
     h += _division("All TQs", list(by.values()), provers)
-    for src in sorted({s for s, _ in by}):
+    for src in sorted({s for s, _ in by}, key=source_key):
+        if src == "sine-" + VARIANTS[0]:
+            sine = next((f for f, _ in graph_files if f.endswith(SINE_GRAPH[0] + ".svg")), None)
+            if sine:
+                h += ["<h2>SInE stress test: Merge only, Merge + MILO, all ontologies</h2>",
+                      "<p>The same TQs, with the knowledge base growing from Merge.kif alone to "
+                      "Merge.kif and Mid-level-ontology.kif to every ontology of SUMO.  Bars are the "
+                      "share of each version's TQs (expected answer yes) that each prover proved.</p>",
+                      f'<div><img src="{e(sine)}" alt="{e(SINE_GRAPH[1])}"></div>']
         h += _division(src, [v for (s, _), v in by.items() if s == src], provers, src)
-    if graph_files:
+    size_graphs = [(f, cap) for f, cap in graph_files if not f.endswith(SINE_GRAPH[0] + ".svg")]
+    if size_graphs:
         h.append("<h2>Performance by problem size</h2>")
         h.append(f"<p>{e(GRAPH_NOTE)}</p>")
-        for f, cap in graph_files:
+        for f, cap in size_graphs:
             h.append(f'<div><img src="{e(f)}" alt="{e(cap)}"></div>')
     gz_note = (" The files are gzipped: <code>gunzip</code> them after downloading, and for a KB "
                "problem also download the axiom files it includes, from <code>tptp/Axioms/</code>."
                if suffix == ".gz" else "")
     h += _comparison_html(run_dir, "comparison.md")
+    h += _previous_html(run_dir, "previous.md")
     h += ["<h2>Every TQ</h2>",
           "<p>Each TQ links to its TPTP problems: <b>SInE</b> is exactly the problem the provers were "
           "given (Sigma-rs's SInE selection); <b>KB</b> is the whole knowledge base, by "
@@ -511,7 +683,7 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
           "<th>KB formulas</th><th>axioms given</th>" +
           "".join(f"<th>{_link(SYSTEMS, 'sys', b, PROVER_NAMES.get(b, b))}</th>" for b in provers)
           + "</tr>"]
-    for (src, tq), v in sorted(by.items()):
+    for (src, tq), v in sorted(by.items(), key=lambda kv: (source_key(kv[0][0]), kv[0][1])):
         name = os.path.basename(tq)[:-len(".kif.tq")]
         files = tptp_files(tptp_root, src, tq) if os.path.isdir(tptp_root) else {}
         links = []
@@ -530,11 +702,105 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
     h += [f'<div id="systems"></div>'] + _descriptions("Systems", SYSTEMS, "sys", provers,
                                                         lambda b: PROVER_NAMES.get(b, b))
     h += [f'<div id="categories"></div>'] + _descriptions("Test categories", CATEGORIES, "cat",
-                                                           sorted({s for s, _ in by}))
+                                                           sorted({s for s, _ in by}, key=source_key))
     h += ['<p class="small">Made by <code>tq_batch.py</code> '
           '(<a href="https://github.com/apease/tq-batch">github.com/apease/tq-batch</a>). '
           "Layout after CASC's division summaries (tptp.org/CASC).</p>", "</body></html>"]
     path = os.path.join(run_dir, "leaderboard.html")
+    open(path, "w").write("\n".join(h) + "\n")
+    return path
+
+
+def _dur(secs):
+    s_ = int(secs or 0)
+    return f"{s_ // 3600}h{s_ % 3600 // 60:02d}m" if s_ >= 3600 else f"{s_ // 60}m{s_ % 60:02d}s"
+
+
+def methods_page(run_dir, meta, provers, info):
+    """Write RUN/methods.html: how the run picked its TQs, set each prover's time limit,
+    spent its budget and checked results."""
+    e = html.escape
+    info = info or {}
+    timeout, max_to = info.get("timeout"), info.get("max_timeout")
+    to_text = (f"{timeout:g} s" if timeout else "60 s by default")
+    max_text = (f"{max_to:g} s" if max_to else "300 s by default")
+    weights = info.get("weights", {})
+    same = len(set(weights.values())) <= 1
+    budget, main_b, comp = info.get("budget"), info.get("main_budget"), info.get("compare_secs")
+    h = ["<!DOCTYPE html>", '<html lang="en"><head><meta charset="utf-8">',
+         f"<title>How tq-batch run {e(meta['stamp'])} was conducted</title>",
+         '<meta name="viewport" content="width=device-width,initial-scale=1">',
+         f"<style>{CASC_CSS} p,li{{max-width:52em}}</style></head><body>",
+         f"<h1>How tq-batch run {e(meta['stamp'])} was conducted</h1>",
+         '<p><a href="index.html">Back to the results</a></p>',
+         "<h2>What is tested</h2>",
+         "<p>A test question (TQ) is a SUO-KIF file of assertions and one query, with the expected "
+         "answer (yes unless it says <code>(answer no)</code>), optionally the knowledge-base files it "
+         "needs (<code>(file F)</code>) and a time limit (<code>(time N)</code>).  For each TQ, "
+         "Sigma-rs loads the knowledge base, adds the TQ's assertions, and translates the problem to "
+         "TPTP; every prover is given that problem.  The test categories, and the TQs each holds, are "
+         'listed on the <a href="index.html#categories-run">results page</a>.</p>',
+         '<h2 id="selection">How TQs were selected from the categories</h2>',
+         *(["<p>This run was given a fixed list of TQs (<code>--tq-list</code>), and ran them in "
+            "its order, as far as the budget allowed; nightly runs draw them as follows.</p>"]
+           if info.get("tq_list") else []),
+         "<ol><li>A category is drawn at random" +
+         (", each with the same chance, however many TQs it holds" if same else
+          ", with these weights: " + ", ".join(f"{e(k)} {v:g}" for k, v in sorted(weights.items()))) +
+         ".  The three versions of the SInE stress test (sine-merge, sine-milo, sine-all) count as "
+         "one category, <i>sine</i>.</li>"
+         "<li>The category's next TQ is taken from a shuffled list of all its TQs, so no TQ repeats "
+         "until the category has run out.</li>"
+         "<li>When a version of a SInE stress-test TQ is drawn, its other two versions run right "
+         "after it, so the three versions of a TQ are compared on the same run.</li>"
+         "<li>A TQ whose text is the same as one already run (the same file in two categories) is "
+         "run once.</li>"
+         "<li>Before a TQ starts, tq-batch checks that its time limit, plus 30 s, plus the time "
+         "archiving a TQ's TPTP has been taking, fits in what is left of the budget.  If not, it "
+         "draws another; it stops when 200 draws in a row do not fit, or under 31 s is left.</li></ol>" +
+         (f"<p>The random seed was {info['seed']}; <code>tq_batch.py --seed {info['seed']}</code> "
+          "draws the same TQs from the same categories.</p>" if info.get("seed") is not None else ""),
+         '<h2 id="timeouts">How the time limit was chosen for each TQ and prover</h2>',
+         f"<p>A TQ that gives <code>(time N)</code> gets N seconds, capped at {e(max_text)}; any other "
+         f"TQ gets {e(to_text)}.  Every prover gets the same limit for a TQ, and all of them run on "
+         "it at the same time, on the same machine.  Each is passed the limit as its own time-limit "
+         "option: <code>sumo test --timeout</code> for embedded and standalone Vampire, E, SUPr and "
+         "THA-Vampire; <code>--time_out_real</code> for iProver; <code>-t</code> for Leo-III; and "
+         "cvc5's CASC schedule is scaled to fit the limit.  Times are wall-clock seconds, from "
+         "starting the prover to its answer.  A prover still running 30 s after its limit is killed "
+         "and reported as <i>Hang</i>.</p>",
+         '<h2 id="budget">How the time budget was spent</h2>',
+         ("<p>The run's budget was " + e(_dur(budget)) + "." if budget else "<p>") +
+         (f"  The first {e(_dur(main_b))} tested TQs as above, with Sigma-rs's SInE choosing each "
+          f"problem's axioms; the remaining {e(_dur(comp))} re-ran those TQs, in the same order, with "
+          "the whole knowledge base, so that provers that can select axioms did it themselves (see "
+          '<a href="index.html#selection">the comparison</a>).  Since those problems are larger, the '
+          "re-run covers the first part of the run's TQs.</p>" if comp else
+          "  It was all spent testing TQs as above.</p>"),
+         "<h2>Axiom selection</h2>",
+         "<p>Sigma-rs's SInE picks the axioms relevant to each TQ's query, and every prover gets the "
+         "same selection, so differences between provers come from the provers.  The <b>SInE</b> link "
+         "of each TQ on the results page is that problem; the <b>KB</b> link is the whole knowledge "
+         "base.</p>",
+         "<h2>How results are checked</h2>",
+         "<ul><li><b>Thm</b>: proved, with a proof that uses the negated conjecture.</li>"
+         "<li><b>Thm*</b>: proved without a proof that could be checked (SUPr prints none; "
+         "Leo-III's proofs closed by E cite every clause handed to E; THA-Vampire's portfolio proofs "
+         "are not checked).</li>"
+         "<li><b>CONTRA</b>: a proof that does not use the conjecture: the axioms contradict each "
+         "other.  It is reported separately, with the cited axioms.</li>"
+         "<li><b>Wrong</b>: a proof of a TQ whose expected answer is no.</li></ul>",
+         "<h2>Changes since the previous run</h2>",
+         "<p>The results page compares this run with the run before it, on the TQs both ran, and "
+         "lists each TQ where a prover's agreement with the expected answer changed.</p>"]
+    if meta.get("machine"):
+        h += ["<h2>Machine</h2>", "<table>"] + [
+            f'<tr><td class="l">{e(k)}</td><td class="l">{e(v)}</td></tr>'
+            for k, v in machine_rows(meta["machine"])] + ["</table>"]
+    h += ['<p class="small">Made by <code>tq_batch.py</code> '
+          '(<a href="https://github.com/apease/tq-batch">github.com/apease/tq-batch</a>).</p>',
+          "</body></html>"]
+    path = os.path.join(run_dir, "methods.html")
     open(path, "w").write("\n".join(h) + "\n")
     return path
 
@@ -644,8 +910,9 @@ def publish(run_dir, rows, provers, meta, repo_dir, cap=SITE_CAP, repo_cap=REPO_
                               else (set(), 0, "This run has no TPTP archive, so no problems are linked."))
         if os.path.exists(os.path.join(tptp_root, "README.md")):
             shutil.copy(os.path.join(tptp_root, "README.md"), os.path.join(site, "tptp", "README.md"))
-        if os.path.exists(os.path.join(run_dir, "comparison.md")):
-            shutil.copy(os.path.join(run_dir, "comparison.md"), os.path.join(site, "comparison.md"))
+        for f in ("comparison.md", "previous.md", "run.json"):
+            if os.path.exists(os.path.join(run_dir, f)):
+                shutil.copy(os.path.join(run_dir, f), os.path.join(site, f))
         page = leaderboard(site, rows, provers, meta, tptp_root, chosen, graph_files,
                            href_root="tptp", suffix=".gz")
         if note:

@@ -77,7 +77,7 @@ SELECTION_TEXT = {
               "subprocess backend), E (--auto, which includes --sine=Auto) and Leo-III (its "
               "relevance filter) select their own axioms; embedded Vampire (SInE off inside "
               "Sigma-rs), SUPr, cvc5 and iProver get the whole KB"}
-VARIANTS = ("merge", "milo", "all")
+VARIANTS = tqsite.VARIANTS
 COMPARE_SHARE = 0.25     # of the budget, for the --selection prover comparison
 COMPARE_MIN = 20 * 60    # a smaller share is not worth a comparison
 COMPARE_DIR = "prover-selection"
@@ -1066,8 +1066,8 @@ def feature_section(by, provers):
     return lines
 
 
-def compare_runs(run_a, run_b, out_dir=None):
-    """comparison.md in out_dir (default run_b): each prover's results on the TQs both runs ran."""
+def compare_runs(run_a, run_b, out_dir=None, name="comparison.md", quiet=False):
+    """out_dir/name (default run_b/comparison.md): each prover's results on the TQs both runs ran."""
     runs = []
     for d in (run_a, run_b):
         rows = [json.loads(l) for l in open(os.path.join(d, "results.jsonl")) if l.strip()]
@@ -1113,7 +1113,7 @@ def compare_runs(run_a, run_b, out_dir=None):
         out = ["", f"## {title}", "", "Each cell is A / B.", "",
                "| group | TQs | " + " | ".join(PROVER_NAMES.get(b, b) for b in provers) + " |",
                "|---|---:|" + "---:|" * len(provers)]
-        for g in (order or sorted(groups)):
+        for g in (order or sorted(groups, key=tqsite.source_key)):
             ts = groups.get(g)
             if not ts:
                 continue
@@ -1160,16 +1160,18 @@ def compare_runs(run_a, run_b, out_dir=None):
     lines += ["", "## TQs whose result changed", "",
               f"{len(diffs)} TQs.  `+` = agrees with the expected answer in B but not in A; "
               "`-` = in A but not in B.", "", "| source | TQ | changes |", "|---|---|---|"]
-    lines += [f"| {s_} | {n_} | {', '.join(c)} |" for s_, n_, c in sorted(diffs)]
+    lines += [f"| {s_} | {n_} | {', '.join(c)} |"
+              for s_, n_, c in sorted(diffs, key=lambda d: (tqsite.source_key(d[0]), d[1]))]
     contra = [(n_, t, b) for n_, run in ((na, A), (nb, B)) for t in common for b, r in run[t].items()
               if b != "source" and r.get("status") in ("ContradictoryAxioms", "TQContradiction")]
     if contra:
         lines += ["", "## Contradictions", ""] + [
             f"- run {n_}: {PROVER_NAMES.get(b, b)} on `{os.path.basename(t)}`" for n_, t, b in contra]
-    path = os.path.join(out_dir or run_b, "comparison.md")
+    path = os.path.join(out_dir or run_b, name)
     with open(path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    print(path)
+    if not quiet:
+        print(path)
     return 0
 
 
@@ -1347,6 +1349,7 @@ def rewrite_report(run_dir, add_from=()):
     rows = [json.loads(l) for l in open(os.path.join(run_dir, "results.jsonl")) if l.strip()]
     if not rows:
         return "no results in " + run_dir
+    ensure_run_info(run_dir)
     if add_from:
         add_runs(run_dir, rows, add_from)
     recover_kb(rows, CACHE)
@@ -1408,6 +1411,103 @@ def cell(r):
     return s
 
 
+STAMP = re.compile(r"\d{8}-\d{6}")
+
+
+def previous_run(run_dir):
+    """The newest run before run_dir in the same directory that has results, or None."""
+    name = os.path.basename(run_dir.rstrip("/"))
+    if not STAMP.fullmatch(name):
+        return None
+    parent = os.path.dirname(run_dir.rstrip("/"))
+    for d in sorted(os.listdir(parent), reverse=True):
+        f = os.path.join(parent, d, "results.jsonl")
+        if STAMP.fullmatch(d) and d < name and os.path.exists(f) and os.path.getsize(f):
+            return os.path.join(parent, d)
+    return None
+
+
+def compare_previous(run_dir):
+    """Write run_dir/previous.md, comparing it with the run before it; False when there is none."""
+    prev = previous_run(run_dir)
+    path = os.path.join(run_dir, "previous.md")
+    if not prev:
+        if os.path.exists(path):
+            os.remove(path)
+        return False
+    compare_runs(prev, run_dir, out_dir=run_dir, name="previous.md", quiet=True)
+    return True
+
+
+def previous_section(run_dir):
+    """report.md's changes since the previous run."""
+    if not STAMP.fullmatch(os.path.basename(run_dir.rstrip("/"))):
+        return []
+    c = tqsite.comparison_summary(run_dir, "previous.md")
+    if not c:
+        return ["", "## Changes since the previous run", "", "There is no earlier run to compare with."]
+    rows = [l for l in c["changes"] if l.startswith("|")][2:]
+    out = ["", "## Changes since the previous run", "",
+           tqsite.PREVIOUS_TEXT.format(prev=c["a"], n=c["common"]) +
+           "  Details are in [previous.md](previous.md).", ""] + c["table"] + [
+           "", f"Proved by at least one prover: {c['any']}", ""]
+    if not c["common"]:
+        return out
+    if not rows:
+        return out + ["No changes."]
+    return out + [f"{len(rows)} TQs changed.  `+` = agrees with the expected answer in this run but "
+                  "not in the previous one; `-` = the reverse.", ""] + c["changes"]
+
+
+def category_section(run_dir, by):
+    """report.md's test categories: TQs available and selected for this run."""
+    info = tqsite.read_run_info(run_dir) or {}
+    avail = info.get("available", {})
+    sel = {}
+    for s_, _ in by:
+        sel[s_] = sel.get(s_, 0) + 1
+    labels = sorted(set(avail) | set(sel), key=tqsite.source_key)
+    note = "  Available TQs were counted after the run." if info.get("counted_after") else ""
+    return (["", "## Test categories", "",
+             "Available: the TQs in the category's directory.  Selected: the TQs this run tested." + note,
+             "", "| category | available | selected |", "|---|---:|---:|"] +
+            [f"| {l} | {avail.get(l, '?')} | {sel.get(l, 0)} |" for l in labels] +
+            [f"| all | {sum(avail.values()) if avail else '?'} | {len(by)} |"])
+
+
+def run_info(args, sources, budget, compare_secs, seed, provers, counted_after=False):
+    """What run.json records: the settings that decide which TQs run and for how long, and
+    each category's size."""
+    avail = {}
+    for src in sources:
+        for t in src.tqs:
+            avail[src.label(t)] = avail.get(src.label(t), 0) + 1
+    return {"selection": getattr(args, "selection", "sigma"), "budget": getattr(args, "budget", None),
+            "main_budget": budget, "compare_secs": compare_secs, "seed": seed,
+            "timeout": getattr(args, "timeout", None), "max_timeout": getattr(args, "max_timeout", None),
+            "provers": provers, "weights": {src.name: src.weight for src in sources},
+            "tq_list": bool(getattr(args, "tq_list", None)),
+            "available": avail, "counted_after": counted_after}
+
+
+def ensure_run_info(run_dir, sources_path=None):
+    """Give an older run without run.json one with its categories counted now."""
+    if tqsite.read_run_info(run_dir) is not None or not STAMP.fullmatch(os.path.basename(run_dir.rstrip("/"))):
+        return
+    try:
+        sources = read_sources(sources_path or os.path.join(HERE, "sources.conf"))
+    except OSError:
+        return
+    for src in sources:
+        src.scan()
+    report = os.path.join(run_dir, "report.md")
+    m = re.search(r"; budget (\S+), used", open(report).read()) if os.path.exists(report) else None
+    budget = parse_duration(m.group(1)) if m else None
+    info = run_info(argparse.Namespace(budget=budget), sources, budget, None, None, None, counted_after=True)
+    with open(os.path.join(run_dir, "run.json"), "w") as fh:
+        json.dump(info, fh, indent=1)
+
+
 def machine_section(meta):
     """report.md's table of the machine the run used ([] for runs that did not record it)."""
     rows = tqsite.machine_rows(meta.get("machine"))
@@ -1415,6 +1515,7 @@ def machine_section(meta):
 
 
 def write_report(run_dir, rows, provers, meta):
+    compare_previous(run_dir)
     by = {}
     for r in rows:
         by.setdefault((r["source"], r["tq"]), {"answer": r["answer"]})[r["backend"]] = r
@@ -1423,7 +1524,9 @@ def write_report(run_dir, rows, provers, meta):
              f"used {fmt_dur(meta['used'])}.  {len(by)} TQs, provers: "
              + ", ".join(PROVER_NAMES.get(b, b) for b in provers) + ".", "",
              f"Stopped because: {meta['reason']}."] + added_note(rows) + [
-             "", f"Axiom selection: {SELECTION_TEXT[meta.get('selection', 'sigma')]}."] + machine_section(meta) + [
+             "", f"Axiom selection: {SELECTION_TEXT[meta.get('selection', 'sigma')]}.", "",
+             "How TQs were selected, how each TQ's time limit was set and how the budget was spent: "
+             "[methods.html](methods.html)."] + machine_section(meta) + category_section(run_dir, by) + [
              "", "## Summary", "",
              "| prover | runs | agree with expected answer | proved | proved, unverified | "
              "not proved | wrong verdict | KB contradictions | TQ contradictions |",
@@ -1441,7 +1544,7 @@ def write_report(run_dir, rows, provers, meta):
     lines += ["", "### By source", "", "| source | TQs | " +
               " | ".join(PROVER_NAMES.get(b, b) + " agrees" for b in provers) + " |",
               "|---|---:|" + "---:|" * len(provers)]
-    for src in sorted({s for s, _ in by}):
+    for src in sorted({s for s, _ in by}, key=tqsite.source_key):
         tqs = [v for (s, _), v in by.items() if s == src]
         lines.append(f"| {src} | {len(tqs)} | " + " | ".join(
             str(sum(1 for v in tqs if v.get(b, {}).get("verdict") == "ok")) for b in provers) + " |")
@@ -1454,6 +1557,7 @@ def write_report(run_dir, rows, provers, meta):
             lines += [f"![{cap}]({f})", ""]
     lines += variant_section(by, provers)
     lines += comparison_section(run_dir)
+    lines += previous_section(run_dir)
     tqc = [r for r in rows if r["status"] == "TQContradiction"]
     if tqc:
         lines += ["", "## TQs whose own assertions contradict the knowledge base", "",
@@ -1474,7 +1578,7 @@ def write_report(run_dir, rows, provers, meta):
               "after ignoring its time limit; WRONG = proved a TQ whose expected answer is no.", "",
               "| source | TQ | expected | " + " | ".join(PROVER_NAMES.get(b, b) for b in provers) + " |",
               "|---|---|---|" + "---|" * len(provers)]
-    for (src, tq), v in sorted(by.items()):
+    for (src, tq), v in sorted(by.items(), key=lambda kv: (tqsite.source_key(kv[0][0]), kv[0][1])):
         name = os.path.basename(tq).replace(".kif.tq", "")
         lines.append(f"| {src} | {name} | {v['answer'] or 'yes'} | " +
                      " | ".join(cell(v.get(b)) for b in provers) + " |")
@@ -1994,6 +2098,7 @@ def publish_run(run_dir, args):
     if not rows:
         log(f"publish: no results in {run_dir}")
         return 1
+    ensure_run_info(run_dir, args.sources)
     recover_kb(rows, CACHE)
     provers = list(dict.fromkeys(r["backend"] for r in rows))
     old = open(os.path.join(run_dir, "report.md")).read() if os.path.exists(os.path.join(run_dir, "report.md")) else ""
@@ -2193,6 +2298,8 @@ def main():
     log(f"provers: {', '.join(provers)}; sources: " +
         ", ".join(f"{s.name} ({len(s.tqs)})" for s in sources))
     log(f"results in {run_dir}")
+    with open(os.path.join(run_dir, "run.json"), "w") as fh:
+        json.dump(run_info(args, sources, budget, compare_secs, seed, provers), fh, indent=1)
 
     rows, done, reason, status = [], set(), "the time budget was spent", 0
     misses = 0

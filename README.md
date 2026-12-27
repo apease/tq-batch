@@ -94,8 +94,11 @@ takes about 20 s.
 | `leaderboard.html` | the CASC-style results page (see **Leaderboard on github.io** below) |
 | `machine.json` | the computer the run used: CPU model, sockets, cores, threads and top clock speed, the CPUs the run may use, memory (total and free at the start), the type, size and free space of the file systems holding the run, the KB cache and the scratch directory, the OS, and the Slurm allocation when there is one.  Host and device names are left out, since reports are published.  `report.md` and the leaderboard show it |
 | `comparison.md`, `prover-selection/` | the axiom-selection comparison (see **Who selects the axioms** below): the last quarter of the budget re-runs the run's TQs with `--selection prover` in `prover-selection/`, and `comparison.md` compares the two; `report.md` and the leaderboard show its summary |
+| `run.json` | the settings that decide which TQs run and for how long (budget and its split, time limits, random seed, category weights, whether `--tq-list` was used) and each category's number of TQs.  A run from before it was recorded gets one counted when its report is rebuilt or published |
+| `previous.md` | this run compared with the previous one (see **Leaderboard** below) |
+| `methods.html` | how the run was conducted, linked from the leaderboard |
 
-Each run's `report.md`, `results.csv`, `contradiction.md`, `comparison.md`, `machine.json`, `graphs/` and `prover-selection/`'s `report.md`, `results.csv` and `machine.json` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
+Each run's `report.md`, `results.csv`, `contradiction.md`, `comparison.md`, `previous.md`, `run.json`, `machine.json`, `graphs/` and `prover-selection/`'s `report.md`, `results.csv` and `machine.json` are kept in git (see `.gitignore`); the logs, `tptp/`, `leaderboard.html` and `results.jsonl` are not.
 
 Statuses: `Thm` = proved with a proof that uses the conjecture; `Thm*` = proved
 with no checkable proof (SUPr prints none; Leo-III's proofs closed by E cite
@@ -261,6 +264,21 @@ checked to use the conjecture), the average time over solved TQs and
 `Wrong/M` (TQs expected no that it proved).  Then the graphs, and one row per
 TQ, with each prover's time or status and links to its SInE and whole-KB TPTP
 problems.
+
+The page also has:
+
+- at the top, a link to `methods.html`, which describes how the run was
+  conducted: how TQs were drawn from the categories, how each TQ's time limit
+  was set for every prover, how the budget was spent, and how results are
+  checked, with the run's own settings and random seed;
+- a table of the TQs each category holds and how many the run selected;
+- a histogram of each prover's share of TQs proved on `sine-merge`,
+  `sine-milo` and `sine-all`, in that order, above those three tables.  Every
+  table and list orders the three versions the same way;
+- the changes since the previous run: the summary of `previous.md` (the
+  newest earlier run in the same `runs/` directory, compared on the TQs both
+  ran, as `--compare` does) and every TQ where a prover's agreement with the
+  expected answer flipped.  `report.md` has the same sections.
 
 `--publish` pushes the page, its graphs and the run's TPTP problems to the
 repository's `gh-pages` branch as a single commit that replaces the branch, so

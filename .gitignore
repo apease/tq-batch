@@ -10,6 +10,8 @@ runs/2*/*
 !runs/2*/comparison.md
 !runs/2*/graphs/
 !runs/2*/machine.json
+!runs/2*/run.json
+!runs/2*/previous.md
 !runs/2*/prover-selection/
 runs/2*/prover-selection/*
 !runs/2*/prover-selection/report.md
