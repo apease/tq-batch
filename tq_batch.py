@@ -2123,8 +2123,11 @@ def main():
     ap.add_argument("--provers", default="embedded,subprocess,e,native,cvc5,iprover,leo3,tha",
                     help="comma list of provers to try (default: embedded,subprocess,e,native,cvc5,iprover,leo3,tha; "
                          "subprocess is Vampire on PATH); unavailable ones are skipped")
-    ap.add_argument("--tha-vampire", default=shutil.which("vampire-tha"),
-                    help="THA-Vampire, the Vampire build with THF arithmetic (default: vampire-tha on PATH)")
+    tha_installed = os.path.join(HOME, ".sigmakee", "bin", "vampire-tha")
+    ap.add_argument("--tha-vampire",
+                    default=shutil.which("vampire-tha") or (tha_installed if os.access(tha_installed, os.X_OK) else None),
+                    help="THA-Vampire, the Vampire build with THF arithmetic "
+                         "(default: vampire-tha on PATH, else ~/.sigmakee/bin/vampire-tha)")
     ap.add_argument("--sumo-tha", help="a sumo with the tha backend (default: "
                     "~/workspace/sigma-rs-tha/target/release/sumo, else --sumo)")
     ap.add_argument("--cvc5-dir", help="cvc5's CASC package directory (default: newest "
