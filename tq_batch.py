@@ -1414,15 +1414,23 @@ def cell(r):
 STAMP = re.compile(r"\d{8}-\d{6}")
 
 
+def run_tqs(run_dir):
+    """The TQs a run's results.jsonl names; empty when it has none."""
+    f = os.path.join(run_dir, "results.jsonl")
+    if not os.path.exists(f):
+        return set()
+    return {json.loads(l)["tq"] for l in open(f) if l.strip()}
+
+
 def previous_run(run_dir):
-    """The newest run before run_dir in the same directory that has results, or None."""
+    """The newest run before run_dir in the same directory that ran a TQ run_dir ran, or None."""
     name = os.path.basename(run_dir.rstrip("/"))
     if not STAMP.fullmatch(name):
         return None
     parent = os.path.dirname(run_dir.rstrip("/"))
+    mine = run_tqs(run_dir)
     for d in sorted(os.listdir(parent), reverse=True):
-        f = os.path.join(parent, d, "results.jsonl")
-        if STAMP.fullmatch(d) and d < name and os.path.exists(f) and os.path.getsize(f):
+        if STAMP.fullmatch(d) and d < name and mine & run_tqs(os.path.join(parent, d)):
             return os.path.join(parent, d)
     return None
 

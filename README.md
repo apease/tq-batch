@@ -276,8 +276,9 @@ The page also has:
   `sine-milo` and `sine-all`, in that order, above those three tables.  Every
   table and list orders the three versions the same way;
 - the changes since the previous run: the summary of `previous.md` (the
-  newest earlier run in the same `runs/` directory, compared on the TQs both
-  ran, as `--compare` does) and every TQ where a prover's agreement with the
+  newest earlier run in the same `runs/` directory that shares a TQ with this
+  one, so a short test run that shares none is passed over, compared on the
+  TQs both ran, as `--compare` does) and every TQ where a prover's agreement with the
   expected answer flipped.  `report.md` has the same sections.
 
 `--publish` pushes the page, its graphs and the run's TPTP problems to the

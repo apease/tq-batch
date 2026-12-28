@@ -799,7 +799,8 @@ def methods_page(run_dir, meta, provers, info):
          "other.  It is reported separately, with the cited axioms.</li>"
          "<li><b>Wrong</b>: a proof of a TQ whose expected answer is no.</li></ul>",
          "<h2>Changes since the previous run</h2>",
-         "<p>The results page compares this run with the run before it, on the TQs both ran, and "
+         "<p>The results page compares this run with the newest earlier run that shares a TQ with it "
+         "(a short test run that shares none is passed over), on the TQs both ran, and "
          "lists each TQ where a prover's agreement with the expected answer changed.</p>"]
     if meta.get("machine"):
         h += ["<h2>Machine</h2>", "<table>"] + [
