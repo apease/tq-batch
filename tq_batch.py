@@ -697,9 +697,12 @@ def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath, se
         shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
         if backend == "tha":
             # THA-Vampire's own sumo; no --lang, so the tha backend's THF with
-            # THF arithmetic applies.
+            # THF arithmetic applies.  --modal: in plain THF a formula argument
+            # is a bare truth value, so (holdsDuring T F) ignores T and a
+            # formula false now makes holdsDuring of False true at some time.
             cmd = [tha["sumo"], "-q", "--ugly", "--db", tmp, "test", "--backend", "tha",
-                   "--tha-vampire", tha["vampire"], "--timeout", str(int(timeout))]
+                   "--tha-vampire", tha["vampire"], "--modal", "true",
+                   "--timeout", str(int(timeout))]
         else:
             cmd = [sumo, "-q", "--ugly", "--db", tmp, "test", "--backend", backend,
                    "--lang", lang, "--timeout", str(int(timeout))]
