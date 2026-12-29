@@ -344,8 +344,7 @@ SYSTEMS = {
              "its first-order back end. Proofs E closes cite every clause, so they are not checked."),
     "tha": ("https://github.com/apease/vampire/tree/thf-arith", "THA-Vampire: a Vampire build "
             "that handles arithmetic in THF (higher-order) input, run with its portfolio on "
-            "Sigma-rs's modal (possible-worlds) THF translation, so holdsDuring and the other "
-            "modal operators keep their formulas relative to a time or world. Its proofs are checked for the negated conjecture."),
+            "Sigma-rs's THF translation. Its proofs are checked for the negated conjecture."),
 }
 SINE_TEXT = ("TQs some run proved, rewritten to load {}, to show how axiom selection copes when "
              "most of the knowledge base is irrelevant.")
@@ -791,6 +790,11 @@ def methods_page(run_dir, meta, provers, info):
          "same selection, so differences between provers come from the provers.  The <b>SInE</b> link "
          "of each TQ on the results page is that problem; the <b>KB</b> link is the whole knowledge "
          "base.</p>",
+         "<p>The provers that read THF (cvc5, Leo-III, THA-Vampire, and Sigma-rs's Vampires when "
+         "they are given THF) get Sigma-rs's modal (possible-worlds) THF translation when the "
+         "problem has a modal operator such as <code>holdsDuring</code>.  In plain THF a formula "
+         "argument is a bare truth value, so a formula that holds at one time would hold at every "
+         "time.</p>",
          "<h2>How results are checked</h2>",
          "<ul><li><b>Thm</b>: proved, with a proof that uses the negated conjecture.</li>"
          "<li><b>Thm*</b>: proved without a proof that could be checked (SUPr prints none; "

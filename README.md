@@ -32,11 +32,27 @@ Or every weeknight at 22:00 (`crontab -e`):
 | `embedded` | Vampire linked into Sigma-rs | `sumo test --backend embedded` | proof has a `negated_conjecture` step |
 | `e` | E | `sumo test --backend e` | same |
 | `native` | SUPr | `sumo test --backend native` | none: SUPr prints no proof (`Thm*`) |
-| `cvc5` | cvc5 (CASC package, `~/Programs/CVC5/cvc5---*`) | on `sumo translate --test` output: converted to SMT2 with every assertion named after its TPTP formula, then the package's own strategy schedule (`do_THM_NAR`, or `do_THM_ARI` for TFF with arithmetic) | the unsat core contains the conjecture |
+| `cvc5` | cvc5 (CASC package, `~/Programs/CVC5/cvc5---*`) | on `sumo translate --test` output: converted to SMT2 with every assertion named after its TPTP formula, then the package's own strategy schedule (`do_THM_NAR`, `do_THM_ARI` for TFF with arithmetic, or `do_THM_THF` with `--force-logic=HO_ALL` for THF) | the unsat core contains the conjecture |
 | `iprover` | iProver (`iproveropt`, PATH or `~/workspace/iprover`) | on the same TPTP problem | the proof has a `negated_conjecture` step |
 | `leo3` | Leo-III (newest `leo3*.jar` in `~/Programs/LEO-III-STC` or `~/workspace/Leo-III`, or `--leo3`; needs `java`) | on the same TPTP problem, with E as its first-order back end (`-a e=...`) and its own axiom selection off (`--noaxiomselection`) | the proof has a `negated_conjecture` step, but only when Leo-III found the proof itself: when E closed it, the proof cites every clause handed to E, so it is reported unchecked (`Thm*`) |
 | `subprocess` | standalone Vampire, the `vampire` on PATH | `sumo test --backend subprocess`: Sigma-rs's problem and SInE selection, Vampire's default strategy (its CASC portfolio with `--selection prover`) | proof has a `negated_conjecture` step |
-| `tha` | THA-Vampire, Vampire with THF arithmetic (`vampire-tha` on PATH, or `--tha-vampire`) | `sumo test --backend tha` with a sumo that has that backend (`--sumo-tha`, default `~/workspace/sigma-rs-tha/target/release/sumo`): THF with THF arithmetic in the modal (possible-worlds) encoding (`--modal true`), Vampire's portfolio | none yet: `sumo test` prints no proof for Vampire's portfolio output, so its proofs are reported unchecked (`Thm*`) |
+| `tha` | THA-Vampire, Vampire with THF arithmetic (`vampire-tha` on PATH, or `--tha-vampire`) | `sumo test --backend tha` with a sumo that has that backend (`--sumo-tha`, default `~/workspace/sigma-rs-tha/target/release/sumo`): THF with THF arithmetic, Vampire's portfolio | none yet: `sumo test` prints no proof for Vampire's portfolio output, so its proofs are reported unchecked (`Thm*`) |
+
+### Modal THF
+
+The provers that read THF -- cvc5, Leo-III and THA-Vampire, and the `subprocess`
+and `embedded` Vampires when `--lang thf` or the TQ's `minLang` is `thf` -- get
+Sigma-rs's modal (possible-worlds) THF translation (`--modal true`) whenever the
+problem has a modal operator such as `holdsDuring`, `knows` or `modalAttribute`:
+in the conjecture, in the TQ's assertions, or in a selected axiom.  In plain THF
+a formula argument is a bare truth value, so `(holdsDuring T F)` ignores `T`: a
+formula false now makes `holdsDuring` of False true at some time, and an axiom
+with a `holdsDuring` antecedent then yields a contradiction.  The modal
+translation keeps the formula relative to its time or world.  tq-batch decides
+per TQ by writing the modal problem (`sumo translate --test --modal true`) and
+looking for the accessibility, neighborhood or guard predicates it declares only
+for a modal operator; without them the TQ gets the usual problem.  iProver, E
+and SUPr do not read THF and are unaffected.
 
 Leo-III gets a copy of the problem with each negated equality written
 `~ (X = Y)` instead of `~X = Y`: both are valid TPTP, but Leo-III's TFF parser

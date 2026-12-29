@@ -70,6 +70,11 @@ PROVER_NAMES = {"embedded": "Vampire (embedded)", "subprocess": "Vampire (subpro
 # Provers Sigma-rs does not drive itself: they get the TPTP problem Sigma-rs
 # would send (`sumo translate --test`, same SInE selection) and run directly.
 EXTERNAL = ("cvc5", "iprover", "leo3")
+# Provers that read THF: they get Sigma-rs's modal (possible-worlds) THF when the
+# problem has a modal operator.  Sigma-rs's own Vampire backends read THF only
+# when the run or the TQ's minLang asks for it.
+THF_READERS = ("cvc5", "leo3", "tha")
+SIGMA_VAMPIRES = ("subprocess", "embedded")
 PROVED = ("Theorem", "Unsatisfiable")
 SELECTION_TEXT = {
     "sigma": "Sigma-rs's SInE selects the axioms; every prover gets that selection",
@@ -691,21 +696,20 @@ def classify(text, rc, killed):
 
 
 def run_prover(sumo, db_master, tq, backend, eprover, lang, timeout, logpath, selection="sigma",
-               tha=None):
+               tha=None, modal=False):
     tmp = tempfile.mkdtemp(prefix="tqb-")
     try:
         shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
         if backend == "tha":
             # THA-Vampire's own sumo; no --lang, so the tha backend's THF with
-            # THF arithmetic applies.  --modal: in plain THF a formula argument
-            # is a bare truth value, so (holdsDuring T F) ignores T and a
-            # formula false now makes holdsDuring of False true at some time.
+            # THF arithmetic applies.
             cmd = [tha["sumo"], "-q", "--ugly", "--db", tmp, "test", "--backend", "tha",
-                   "--tha-vampire", tha["vampire"], "--modal", "true",
-                   "--timeout", str(int(timeout))]
+                   "--tha-vampire", tha["vampire"], "--timeout", str(int(timeout))]
         else:
             cmd = [sumo, "-q", "--ugly", "--db", tmp, "test", "--backend", backend,
                    "--lang", lang, "--timeout", str(int(timeout))]
+        if modal:
+            cmd += ["--modal", "true"]
         if backend == "e":
             cmd += ["--eprover", eprover]
         if selection == "prover":
@@ -749,14 +753,16 @@ FORMULA = re.compile(r"^(fof|tff|cnf|thf)\((\w+)\s*,\s*(\w+)\s*,")
 ARITH = re.compile(r"\$(sum|difference|product|quotient|less|lesseq|greater|greatereq|int|rat|real|uminus|to_int|to_real)\b")
 
 
-def export_tptp(sumo, db_master, tq, lang, path, full_kb=False):
+def export_tptp(sumo, db_master, tq, lang, path, full_kb=False, modal=False):
     """Write the TPTP problem Sigma-rs would give a prover for tq, with each
-    formula's KIF as a comment (the whole KB, with no SInE, when full_kb).
-    Returns (ok, message)."""
+    formula's KIF as a comment (the whole KB, with no SInE, when full_kb; the
+    modal THF, whatever lang says, when modal).  Returns (ok, message)."""
     tmp = tempfile.mkdtemp(prefix="tqb-")
     try:
         shutil.copy(os.path.join(db_master, "data.mdb"), tmp)
         cmd = [sumo, "-q", "--db", tmp, "translate", "--test", tq, "--lang", lang, "--show-kif"]
+        if modal:
+            cmd += ["--modal", "true"]
         if full_kb:
             cmd.append("--full-kb")
         env = dict(os.environ, SIGMA_PINNED_OWNERSHIP_DISABLE="1")
@@ -769,6 +775,22 @@ def export_tptp(sumo, db_master, tq, lang, path, full_kb=False):
         return False, "sumo translate --test took over 600 s"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# What the modal THF declares only for a modal operator it world-indexes: an
+# accessibility relation, a neighborhood predicate, or a guard.
+MODAL_MARK = re.compile(r"\bs__(?:accreln|neighborhood|modalHolds)\d")
+
+
+def export_modal(sumo, db_master, tq, path, full_kb=False):
+    """Write the modal THF problem for tq to path.  Returns the path when the
+    problem (conjecture, TQ assertions or selected axioms) has a modal operator
+    such as holdsDuring, else None.  In plain THF a formula argument is a bare
+    truth value, so (holdsDuring T F) ignores T: a formula false now makes
+    holdsDuring of False true at some time, and an axiom with a holdsDuring
+    antecedent then yields a contradiction."""
+    ok, _ = export_tptp(sumo, db_master, tq, "thf", path, full_kb=full_kb, modal=True)
+    return path if ok and MODAL_MARK.search(open(path, errors="replace").read()) else None
 
 
 def tptp_formulas(path):
@@ -910,7 +932,11 @@ def run_external(backend, tptp, timeout, logpath, tools, tq=None):
             names = ["conjecture"]
         with open(smt2, "w") as fh:
             fh.write("\n".join(lines) + "\n")
-        script = "do_THM_ARI" if ARITH.search(open(tptp, errors="replace").read()) else "do_THM_NAR"
+        text = open(tptp, errors="replace").read()
+        # THF needs the package's higher-order schedule and logic.
+        thf = re.search(r"^thf\(", text, re.M) and os.path.isfile(os.path.join(d, "do_THM_THF"))
+        script = "do_THM_THF" if thf else "do_THM_ARI" if ARITH.search(text) else "do_THM_NAR"
+        logic = ["--force-logic=HO_ALL"] if thf else []
         sched = re.findall(r'^\s*"([0-9.]+) ([^"]*)"', open(os.path.join(d, script)).read(), re.M)
         out, st, used, cmds = "", None, [], shlex.join(conv) + " > " + smt2
         for pct, opts in sched:
@@ -919,7 +945,7 @@ def run_external(backend, tptp, timeout, logpath, tools, tq=None):
                 break
             ms = int(max(1.0, min(left, timeout * float(pct))) * 1000)
             cmd = [os.path.join(d, "cvc5"), "--lang=smt2", "--no-type-checking", "--no-interactive", "-q",
-                   "--produce-unsat-cores", "--dump-unsat-cores", f"--tlimit={ms}"] + opts.split() + [smt2]
+                   "--produce-unsat-cores", "--dump-unsat-cores", f"--tlimit={ms}"] + logic + opts.split() + [smt2]
             try:
                 rr = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                     timeout=ms / 1000 + 30)
@@ -2401,28 +2427,43 @@ def main():
             tptp = os.path.join(work, name + ".p")
             ext = [b for b in provers if b in EXTERNAL]
             lang = "tff" if (meta["lang"] or "").lower() in ("tff", "thf") else args.lang
+            vampire_thf = "thf" in (args.lang, (meta["lang"] or "").lower())
+            thf = [b for b in provers
+                   if b in THF_READERS or (b in SIGMA_VAMPIRES and vampire_thf)]
+            modal_tptp = None
+            if thf:
+                modal_tptp = export_modal(args.sumo, db, tq, os.path.join(work, name + ".modal.p"),
+                                          full_kb=args.selection == "prover")
+            modal = set(thf) if modal_tptp else set()
+            if modal:
+                log(f"    modal THF for {', '.join(b for b in provers if b in modal)}")
             problem_axioms = None
-            if ext:
+            if [b for b in ext if b not in modal]:
                 ok, msg = export_tptp(args.sumo, db, tq, lang, tptp, full_kb=args.selection == "prover")
                 if ok:
                     problem_axioms = sum(1 for f in tptp_formulas(tptp) if f[1] not in ("type", "conjecture"))
                 else:
-                    for b in ext:
+                    for b in [b for b in ext if b not in modal]:
                         lp = os.path.join(run_dir, "logs", f"{label}__{name}.{b}.log")
                         open(lp, "w").write(f"# TPTP export failed\n{msg}\n")
                         results[b] = {"status": "Error", "seconds": 0.0, "proof": False,
                                       "cmd": msg, "log": lp}
-                    ext = []
+                    ext = [b for b in ext if b in modal]
+            if problem_axioms is None and modal_tptp and ext:
+                problem_axioms = sum(1 for f in tptp_formulas(modal_tptp)
+                                     if f[1] not in ("type", "conjecture"))
             for b in provers:
                 lp = os.path.join(run_dir, "logs", f"{label}__{name}.{b}.log")
                 if b in EXTERNAL:
                     if b not in ext:
                         continue
-                    job = lambda b=b, lp=lp: results.__setitem__(b, run_external(b, tptp, limit, lp, tools, tq))
+                    problem = modal_tptp if b in modal else tptp
+                    job = lambda b=b, lp=lp, problem=problem: results.__setitem__(
+                        b, run_external(b, problem, limit, lp, tools, tq))
                 else:
                     job = lambda b=b, lp=lp: results.__setitem__(
                         b, run_prover(args.sumo, db, tq, b, eprover, args.lang, limit, lp, args.selection,
-                                      tools["tha"]))
+                                      tools["tha"], modal=b in modal))
                 th = threading.Thread(target=job)
                 th.start(); threads.append(th)
             for th in threads:
@@ -2431,7 +2472,7 @@ def main():
                 t0 = time.time()
                 try:
                     archive.add(label, tq, meta, db, files, lang,
-                                tptp if ext and args.selection == "sigma" else None)
+                                tptp if set(ext) - modal and args.selection == "sigma" else None)
                 except Exception as e:        # an archive failure must not stop the run
                     log(f"  archive: {name}: {e}")
                 arch_secs.append(time.time() - t0)
