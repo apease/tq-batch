@@ -108,7 +108,7 @@ takes about 20 s.
 | `logs/SOURCE__TQ.PROVER.log` | the full output of each run, with its command line |
 | `contradiction.md` | only after a contradiction: the TQ, its files, the command to reproduce it, the cited axioms with file and line, and the whole proof |
 | `tptp/` | every TQ of the run as TPTP problems (see **TPTP archive** below); only the newest three runs keep theirs |
-| `graphs/*.svg` | prover performance by knowledge-base formulas, knowledge-base symbols and problem size, and a cactus graph of TQs proved against time; `report.md` shows them |
+| `graphs/*.jpg` | prover performance by knowledge-base formulas, knowledge-base symbols and problem size, and a cactus graph of TQs proved against time, drawn with ImageMagick (`magick` or `convert`); `report.md` shows them |
 | `leaderboard.html` | the CASC-style results page (see **Leaderboard on github.io** below) |
 | `machine.json` | the computer the run used: CPU model, sockets, cores, threads and top clock speed, the CPUs the run may use, memory (total and free at the start), the type, size and free space of the file systems holding the run, the KB cache and the scratch directory, the OS, and the Slurm allocation when there is one.  Host and device names are left out, since reports are published.  `report.md` and the leaderboard show it |
 | `comparison.md`, `prover-selection/` | the axiom-selection comparison (see **Who selects the axioms** below): the last quarter of the budget re-runs the run's TQs with `--selection prover` in `prover-selection/`, and `comparison.md` compares the two; `report.md` and the leaderboard show its summary |

@@ -1,14 +1,14 @@
 """Graphs, the leaderboard page and the github.io site of a tq-batch run.
 
-graphs(run_dir, rows, provers)    SVG graphs of prover performance in RUN/graphs/
+graphs(run_dir, rows, provers)    JPEG graphs of prover performance in RUN/graphs/
 leaderboard(run_dir, ...)         RUN/leaderboard.html, in the style of CASC's
                                   division summaries, linking each TQ's TPTP problems
 publish(run_dir, ...)             the leaderboard, graphs and TPTP problems on the
                                   repository's gh-pages branch, within a size cap
 
-Standard library only, like tq_batch.py.
+Standard library only, like tq_batch.py; the graphs also need ImageMagick.
 """
-import gzip, html, json, math, os, re, shutil, subprocess, tempfile
+import gzip, html, json, math, os, re, shutil, subprocess, sys, tempfile
 
 PROVED = ("Theorem", "Unsatisfiable")
 # Categorical slots in fixed order, so a prover keeps its colour across graphs
@@ -134,7 +134,7 @@ def _svg_head(W, H, L, R, title, provers, swatch):
            ".grid{stroke:#353533}.ax{stroke:#6b6a65}.ring{stroke:#1a1a19}" +
            "".join(f".s{i}{{stroke:{c[1]}}}.f{i}{{fill:{c[1]}}}" for i, c in enumerate(SERIES)) + "}")
     e = html.escape
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" font-family="sans-serif" font-style="normal" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
            f'role="img" aria-label="{e(title)}"><style>{css}</style>',
            f'<rect class="bg" width="{W}" height="{H}"/>',
            f'<text class="t1" x="{L}" y="24" font-size="15" font-weight="600">{e(title)}</text>']
@@ -266,8 +266,24 @@ def svg_chart(series, provers, xlabel, ylabel, title, log_x, step=False, y_max=N
     return "\n".join(out)
 
 
+def _write_jpeg(svg, path):
+    """Render svg to the JPEG file path at twice its size with ImageMagick; False when
+    ImageMagick is missing or fails."""
+    tool = shutil.which("magick") or shutil.which("convert")
+    if not tool:
+        return False
+    with tempfile.NamedTemporaryFile("w", suffix=".svg", delete=False) as f:
+        f.write(svg)
+    try:
+        r = subprocess.run([tool, "-density", "192", f.name, "-quality", "90", path],
+                           capture_output=True)
+        return r.returncode == 0 and os.path.exists(path)
+    finally:
+        os.remove(f.name)
+
+
 def graphs(run_dir, rows, provers):
-    """Write RUN/graphs/*.svg; return [(file, caption)] for those drawn."""
+    """Write RUN/graphs/*.jpg; return [(file, caption)] for those drawn."""
     by = _by_tq(rows)
     kb = lambda key: lambda v: next((r["kb"][key] for r in v.values() if r.get("kb")), None)
     pa = lambda v: next((r["problem_axioms"] for r in v.values() if r.get("problem_axioms")), None)
@@ -277,27 +293,29 @@ def graphs(run_dir, rows, provers):
             "cactus": cactus_series(by, provers)}
     gdir = os.path.join(run_dir, "graphs")
     os.makedirs(gdir, exist_ok=True)
-    made = []
+    charts = []
     for name, xlabel, title in GRAPHS:
         cactus = name == "cactus"
-        svg = svg_chart(data[name], provers, xlabel,
-                        "TQs proved" if cactus else "% of TQs proved", title,
-                        log_x=not cactus, step=cactus, y_max=None if cactus else 100)
-        path = os.path.join(gdir, name + ".svg")
-        if svg:
-            open(path, "w").write(svg)
-            made.append((f"graphs/{name}.svg", title))
-        elif os.path.exists(path):
-            os.remove(path)
+        charts.append((name, title, svg_chart(data[name], provers, xlabel,
+                                              "TQs proved" if cactus else "% of TQs proved", title,
+                                              log_x=not cactus, step=cactus,
+                                              y_max=None if cactus else 100)))
     name, title = SINE_GRAPH
     groups = sine_groups(by, provers)
-    svg = svg_bars(groups, provers, "% of TQs proved", title) if len(groups) > 1 else None
-    path = os.path.join(gdir, name + ".svg")
-    if svg:
-        open(path, "w").write(svg)
-        made.append((f"graphs/{name}.svg", title))
-    elif os.path.exists(path):
-        os.remove(path)
+    charts.append((name, title,
+                   svg_bars(groups, provers, "% of TQs proved", title) if len(groups) > 1 else None))
+    made = []
+    for name, title, svg in charts:
+        for ext in (".svg", ".jpg"):
+            if os.path.exists(os.path.join(gdir, name + ext)):
+                os.remove(os.path.join(gdir, name + ext))
+        if not svg:
+            continue
+        if _write_jpeg(svg, os.path.join(gdir, name + ".jpg")):
+            made.append((f"graphs/{name}.jpg", title))
+        else:
+            print(f"graphs: could not render {name}.jpg (is ImageMagick installed?)",
+                  file=sys.stderr)
     return made
 
 
@@ -648,20 +666,20 @@ def leaderboard(run_dir, rows, provers, meta, tptp_root=None, linked=None, graph
              f"{len(by) - n_yes} expect no, counted in Wrong.</p>")
     for src in sorted({s for s, _ in by}, key=source_key):
         if src == "sine-" + VARIANTS[0]:
-            sine = next((f for f, _ in graph_files if f.endswith(SINE_GRAPH[0] + ".svg")), None)
+            sine = next((f for f, _ in graph_files if f.endswith(SINE_GRAPH[0] + ".jpg")), None)
             if sine:
                 h += ["<h2>SInE stress test: Merge only, Merge + MILO, all ontologies</h2>",
                       "<p>The same TQs, with the knowledge base growing from Merge.kif alone to "
                       "Merge.kif and Mid-level-ontology.kif to every ontology of SUMO.  Bars are the "
                       "share of each version's TQs (expected answer yes) that each prover proved.</p>",
-                      f'<div><img src="{e(sine)}" alt="{e(SINE_GRAPH[1])}"></div>']
+                      f'<div><img src="{e(sine)}" width="760" alt="{e(SINE_GRAPH[1])}"></div>']
         h += _division(src, [v for (s, _), v in by.items() if s == src], provers, src)
-    size_graphs = [(f, cap) for f, cap in graph_files if not f.endswith(SINE_GRAPH[0] + ".svg")]
+    size_graphs = [(f, cap) for f, cap in graph_files if not f.endswith(SINE_GRAPH[0] + ".jpg")]
     if size_graphs:
         h.append("<h2>Performance by problem size</h2>")
         h.append(f"<p>{e(GRAPH_NOTE)}</p>")
         for f, cap in size_graphs:
-            h.append(f'<div><img src="{e(f)}" alt="{e(cap)}"></div>')
+            h.append(f'<div><img src="{e(f)}" width="760" alt="{e(cap)}"></div>')
     gz_note = (" The files are gzipped: <code>gunzip</code> them after downloading, and for a KB "
                "problem also download the axiom files it includes, from <code>tptp/Axioms/</code>."
                if suffix == ".gz" else "")
