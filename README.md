@@ -56,7 +56,7 @@ cites no axioms at all (a conjecture Sigma-rs already reduced to, e.g.,
 - A new topic project: add one line `NAME DIRECTORY` to `sources.conf`, or
   uncomment its `discover ~/workspace ...` line to add every project under
   `~/workspace` that holds `.kif.tq` files.  See the comments in
-  `sources.conf` for `exclude=`, `weight=`, `root=` and `default_kb=`.
+  `sources.conf` for `exclude=`, `weight=`, `root=`, `default_kb=` and `base_kb=`.
 - A TQ whose text is identical to one already run in the session is skipped,
   so a test copied into two sources (e.g. `modal/tests` and
   `sumo/tests/Modals`) runs once a night.
@@ -67,7 +67,9 @@ name.  A name is looked up in the TQ's own directory and its parents (up to
 `development/`, and `~/.sigmakee/KBs`).  A TQ that names no files uses its
 source's `default_kb`: `config` means the SUMO KB of
 `~/.sigmakee/KBs/config.xml`, with each file taken from `~/workspace/sumo`
-when it is there.  Knowledge bases are built once and cached in `cache/`; a
+when it is there.  A source with `base_kb=config` loads that SUMO KB under
+every TQ, and the TQ's `(file F)` lines add to it (the `energy` source works
+this way, since its TQs need all of SUMO plus `EnergySystems.kif`).  Knowledge bases are built once and cached in `cache/`; a
 changed file invalidates its cache entry automatically.  Delete `cache/` to
 reclaim the space.
 

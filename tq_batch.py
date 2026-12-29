@@ -2242,13 +2242,16 @@ def main():
     def kb_files(tq, meta, src):
         """The knowledge-base files for a TQ, or (None, why)."""
         nonlocal config_files
-        if meta["files"]:
-            files, missing = resolve_files(tq, meta["files"], src, kbpath)
-            return (list(dict.fromkeys(files)), None) if files else (None, f"(file {missing}) not found")
-        if src.opts.get("default_kb") == "config":
+        base = []
+        if src.opts.get("base_kb") == "config" or (not meta["files"] and src.opts.get("default_kb") == "config"):
             if config_files is None:
                 config_files = config_kb_files(args.config, args.kbdir)
-            return config_files, None
+            base = config_files
+        if meta["files"]:
+            files, missing = resolve_files(tq, meta["files"], src, kbpath)
+            return (list(dict.fromkeys(base + files)), None) if files else (None, f"(file {missing}) not found")
+        if base:
+            return base, None
         names = src.opts.get("default_kb", "Merge.kif,Mid-level-ontology.kif").split(",")
         files, missing = resolve_files(tq, names, src, kbpath)
         return (files, None) if files else (None, f"default_kb file {missing} not found")
