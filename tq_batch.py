@@ -638,9 +638,9 @@ def find_cvc5(arg):
 
 
 def find_sumo_tha(arg, sumo):
-    """A sumo with the tha backend: --sumo-tha, else the sigma-rs THA build, else --sumo."""
+    """A sumo with the tha backend: --sumo-tha, else --sumo, else the sigma-rs THA build."""
     cands = [arg] if arg else []
-    cands += [os.path.join(HOME, "workspace", "sigma-rs-tha", "target", "release", "sumo"), sumo]
+    cands += [sumo, os.path.join(HOME, "workspace", "sigma-rs-tha", "target", "release", "sumo")]
     for c in cands:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             r = subprocess.run([c, "test", "--help"], capture_output=True, text=True)
@@ -2166,7 +2166,7 @@ def main():
                     help="THA-Vampire, the Vampire build with THF arithmetic "
                          "(default: vampire-tha on PATH, else ~/.sigmakee/bin/vampire-tha)")
     ap.add_argument("--sumo-tha", help="a sumo with the tha backend (default: "
-                    "~/workspace/sigma-rs-tha/target/release/sumo, else --sumo)")
+                    "--sumo, else ~/workspace/sigma-rs-tha/target/release/sumo)")
     ap.add_argument("--cvc5-dir", help="cvc5's CASC package directory (default: newest "
                     "~/Programs/CVC5/cvc5---*)")
     ap.add_argument("--iprover", help="the iproveropt executable (default: PATH, ~/workspace/iprover)")
