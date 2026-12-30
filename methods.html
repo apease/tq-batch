@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>How tq-batch run 20261229-205843 was conducted</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font-family:Arial,Helvetica,sans-serif;margin:16px;color:#000;background:#fff}
+h1{font-size:20px} h2{font-size:16px;margin-top:28px}
+table{border-collapse:collapse;margin:8px 0 18px}
+th,td{border:1px solid #888;padding:2px 6px;font-size:13px}
+th{font-weight:bold;text-align:center} td{text-align:center}
+td.l,th.l{text-align:left}
+.small{font-size:11px;font-weight:normal}
+.key span{padding:1px 6px;margin-right:4px}
+tr.prob td{font-size:12px;white-space:nowrap}
+td.ok{background:#d7f5d7} td.uv{background:#eef7c9} td.bad{background:#ffc0cb}
+img{max-width:100%;height:auto;border:1px solid #ccc;margin:6px 0}
+ p,li{max-width:52em}</style></head><body>
+<h1>How tq-batch run 20261229-205843 was conducted</h1>
+<p><a href="index.html">Back to the results</a></p>
+<h2>What is tested</h2>
+<p>A test question (TQ) is a SUO-KIF file of assertions and one query, with the expected answer (yes unless it says <code>(answer no)</code>), optionally the knowledge-base files it needs (<code>(file F)</code>) and a time limit (<code>(time N)</code>).  For each TQ, Sigma-rs loads the knowledge base, adds the TQ's assertions, and translates the problem to TPTP; every prover is given that problem.  The test categories, and the TQs each holds, are listed on the <a href="index.html#categories-run">results page</a>.</p>
+<h2 id="selection">How TQs were selected from the categories</h2>
+<ol><li>A category is drawn at random, each with the same chance, however many TQs it holds.  The three versions of the SInE stress test (sine-merge, sine-milo, sine-all) count as one category, <i>sine</i>.</li><li>The category's next TQ is taken from a shuffled list of all its TQs, so no TQ repeats until the category has run out.</li><li>When a version of a SInE stress-test TQ is drawn, its other two versions run right after it, so the three versions of a TQ are compared on the same run.</li><li>A TQ whose text is the same as one already run (the same file in two categories) is run once.</li><li>Before a TQ starts, tq-batch checks that its time limit, plus 30 s, plus the time archiving a TQ's TPTP has been taking, fits in what is left of the budget.  If not, it draws another; it stops when 200 draws in a row do not fit, or under 31 s is left.</li></ol><p>The random seed was 1798606723; <code>tq_batch.py --seed 1798606723</code> draws the same TQs from the same categories.</p>
+<h2 id="timeouts">How the time limit was chosen for each TQ and prover</h2>
+<p>A TQ that gives <code>(time N)</code> gets N seconds, capped at 1200 s; any other TQ gets 60 s.  Every prover gets the same limit for a TQ, and all of them run on it at the same time, on the same machine.  Each is passed the limit as its own time-limit option: <code>sumo test --timeout</code> for embedded and standalone Vampire, E, SUPr and THA-Vampire; <code>--time_out_real</code> for iProver; <code>-t</code> for Leo-III; and cvc5's CASC schedule is scaled to fit the limit.  Times are wall-clock seconds, from starting the prover to its answer.  A prover still running 30 s after its limit is killed and reported as <i>Hang</i>.</p>
+<h2 id="budget">How the time budget was spent</h2>
+<p>The run's budget was 8h01m.  The first 6h00m tested TQs as above, with Sigma-rs's SInE choosing each problem's axioms; the remaining 2h00m re-ran those TQs, in the same order, with the whole knowledge base, so that provers that can select axioms did it themselves (see <a href="index.html#selection">the comparison</a>).  Since those problems are larger, the re-run covers the first part of the run's TQs.</p>
+<h2>Axiom selection</h2>
+<p>Sigma-rs's SInE picks the axioms relevant to each TQ's query, and every prover gets the same selection, so differences between provers come from the provers.  The <b>SInE</b> link of each TQ on the results page is that problem; the <b>KB</b> link is the whole knowledge base.</p>
+<p>The provers that read THF (cvc5, Leo-III, THA-Vampire, and Sigma-rs's Vampires when they are given THF) get Sigma-rs's modal (possible-worlds) THF translation when the problem has a modal operator such as <code>holdsDuring</code>.  In plain THF a formula argument is a bare truth value, so a formula that holds at one time would hold at every time.</p>
+<h2>How results are checked</h2>
+<ul><li><b>Thm</b>: proved, with a proof that uses the negated conjecture.</li><li><b>Thm*</b>: proved without a proof that could be checked (SUPr prints none; Leo-III's proofs closed by E cite every clause handed to E).  Every other prover's proof, THA-Vampire's included, is checked.</li><li><b>CONTRA</b>: a proof that does not use the conjecture: the axioms contradict each other.  It is reported separately, with the cited axioms.</li><li><b>Wrong</b>: a proof of a TQ whose expected answer is no.</li></ul>
+<h2>Changes since the previous run</h2>
+<p>The results page compares this run with the newest earlier run that shares a TQ with it (a short test run that shares none is passed over), on the TQs both ran, and lists each TQ where a prover's agreement with the expected answer changed.</p>
+<h2>Machine</h2>
+<table>
+<tr><td class="l">CPU</td><td class="l">Intel(R) Core(TM) i7-10510U CPU @ 1.80GHz (1 socket, 4 cores, 8 threads, up to 4.90 GHz)</td></tr>
+<tr><td class="l">Memory</td><td class="l">62.5 GiB (40.9 GiB free at the start)</td></tr>
+<tr><td class="l">Storage (runs, KB cache, scratch)</td><td class="l">SSD ext4, 3.6 TiB, 229 GiB free</td></tr>
+<tr><td class="l">OS</td><td class="l">Ubuntu 24.04 LTS, Linux 7.0.0-44-generic, x86_64, Python 3.9.13</td></tr>
+</table>
+<p class="small">Made by <code>tq_batch.py</code> (<a href="https://github.com/apease/tq-batch">github.com/apease/tq-batch</a>).</p>
+</body></html>

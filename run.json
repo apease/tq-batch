@@ -1,0 +1,47 @@
+{
+ "selection": "sigma",
+ "budget": 28860.0,
+ "main_budget": 21645.0,
+ "compare_secs": 7215.0,
+ "seed": 1798606723,
+ "timeout": 60,
+ "max_timeout": 1200.0,
+ "provers": [
+  "embedded",
+  "subprocess",
+  "e",
+  "native",
+  "cvc5",
+  "iprover",
+  "leo3",
+  "tha"
+ ],
+ "weights": {
+  "sumo": 1.0,
+  "chaining": 1.0,
+  "combined": 1.0,
+  "temporal": 1.0,
+  "spatial": 1.0,
+  "winograd": 1.0,
+  "modal": 1.0,
+  "sine": 1.0,
+  "tha": 1.0,
+  "energy": 1.0
+ },
+ "tq_list": false,
+ "available": {
+  "sumo": 2670,
+  "chaining": 13,
+  "combined": 12,
+  "temporal": 546,
+  "spatial": 111,
+  "winograd": 281,
+  "modal": 27,
+  "sine-all": 725,
+  "sine-merge": 725,
+  "sine-milo": 725,
+  "tha": 184,
+  "energy": 24
+ },
+ "counted_after": false
+}
