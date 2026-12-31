@@ -72,7 +72,7 @@ cites no axioms at all (a conjecture Sigma-rs already reduced to, e.g.,
 - A new topic project: add one line `NAME DIRECTORY` to `sources.conf`, or
   uncomment its `discover ~/workspace ...` line to add every project under
   `~/workspace` that holds `.kif.tq` files.  See the comments in
-  `sources.conf` for `exclude=`, `weight=`, `root=`, `default_kb=` and `base_kb=`.
+  `sources.conf` for `exclude=`, `include=`, `weight=`, `root=`, `default_kb=` and `base_kb=`.
 - A TQ whose text is identical to one already run in the session is skipped,
   so a test copied into two sources (e.g. `modal/tests` and
   `sumo/tests/Modals`) runs once a night.

@@ -232,6 +232,7 @@ class Source:
     def __init__(self, name, directory, opts):
         self.name, self.dir, self.opts = name, expand(directory), opts
         self.exclude = set(filter(None, opts.get("exclude", "").split(",")))
+        self.include = set(filter(None, opts.get("include", "").split(",")))
         self.weight = float(opts.get("weight", 1))
         # grouped=yes: the directory holds one subdirectory per version of each
         # TQ (e.g. variants/merge, variants/milo, variants/all); when one is
@@ -257,8 +258,11 @@ class Source:
     def scan(self):
         out = []
         for d, subdirs, files in os.walk(self.dir):
-            subdirs[:] = sorted(s for s in subdirs if s not in self.exclude and not s.startswith("."))
-            out += [os.path.join(d, f) for f in files if f.endswith(".kif.tq")]
+            top = d == self.dir and self.include
+            subdirs[:] = sorted(s for s in subdirs if s not in self.exclude and not s.startswith(".")
+                                and (not top or s in self.include))
+            if not top:
+                out += [os.path.join(d, f) for f in files if f.endswith(".kif.tq")]
         self.tqs = sorted(out)
         return self.tqs
 
@@ -2044,7 +2048,10 @@ def read_tq_list(path, sources, source_for):
             label, _, tq = line.rpartition("\t")
             tq = expand(tq)
             if not label:
-                label = next((s.label(tq) for s in sources if tq.startswith(s.dir + os.sep)), "list")
+                inner = next((s for s in sources if tq in s.tqs), None) or max(
+                    (s for s in sources if tq.startswith(s.dir + os.sep)),
+                    key=lambda s: len(s.dir), default=None)
+                label = inner.label(tq) if inner else "list"
             out.append((label, tq))
     out = list(dict.fromkeys(out))
     return [(source_for(label, tq), tq) for label, tq in out if os.path.exists(tq)]

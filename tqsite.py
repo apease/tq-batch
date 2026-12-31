@@ -370,6 +370,12 @@ SINE_TEXT = ("TQs some run proved, rewritten to load {}, to show how axiom selec
 CATEGORIES = {
     "sumo": ("https://github.com/ontologyportal/sumo/tree/master/tests", "SUMO's own test "
              "questions, against the whole SUMO knowledge base unless a TQ names its files."),
+    "chaining": ("https://github.com/ontologyportal/sumo/tree/master/tests/Chaining", "Proofs "
+                 "that chain several SUMO rules, such as parent, ancestor and location rules."),
+    "combined": ("https://github.com/ontologyportal/sumo/tree/master/tests/Combined", "Modal, "
+                 "temporal and spatial reasoning combined in one proof."),
+    "medicine": ("https://github.com/ontologyportal/sumo/tree/master/tests", "SUMO's "
+                 "MedicalConditions and Pharmacology tests: medical conditions, anatomy and drugs."),
     "temporal": ("https://github.com/apease/temporal", "Gregorian calendar arithmetic in SUMO."),
     "spatial": ("https://github.com/apease/spatial", "Spatial word problems in SUMO."),
     "winograd": ("https://github.com/apease/winograd", "Winograd schemas (WSC285) formalized "
@@ -382,6 +388,9 @@ CATEGORIES = {
                                              "axioms their proofs cite from other files written "
                                              "into the TQ")),
     "sine-all": (TQ_BATCH, SINE_TEXT.format("every ontology of SUMO's config.xml")),
+    "energy": ("https://github.com/apease/energy", "Scenarios of an OutBack/MATE3 home power "
+               "system, against SUMO and the energy project's EnergySystems.kif."),
+    "buildings": ("https://github.com/apease/buildings", "Building materials, components and construction tools."),
     "tha": (None, "Vampire THF arithmetic suite: what Vampire handles when arithmetic occurs "
             "inside THF input, arithmetic alone and mixed with higher-order reasoning."),
 }
